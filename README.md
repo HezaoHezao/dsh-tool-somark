@@ -30,7 +30,7 @@ All fields optional; defaults apply when omitted.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `apiKey` | unset | SoMark API key; falls back to `$SOMARK_API_KEY`. Empty → the tool errors at execution. |
+| `apiKey` | unset | SoMark API key `$SOMARK_API_KEY` Empty → the tool errors at execution. |
 | `baseURL` | `https://somark.tech/api/v1` | API base; `/parse/async` and `/parse/async_check` append. |
 | `outputFormats` | `['markdown', 'json']` | Formats requested when a call omits `outputFormats`. |
 | `elementFormats` | `{ image: 'url', formula: 'latex', table: 'html', cs: 'image' }` | Partial per-element rendering-format overrides. |
