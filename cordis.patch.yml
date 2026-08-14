@@ -1,0 +1,6 @@
+# Bundle layer for dsh-tool-somark. When a profile lists this bundle (via
+# `dsh plugin add`), this patch inserts the plugin row; the row name resolves
+# from the profile's node_modules, where pnpm links the installed package.
+- insert:
+    - id: tool-somark
+      name: dsh-tool-somark
