@@ -1,0 +1,207 @@
+import React, { useCallback, useId, useState, useSyncExternalStore } from 'react'
+import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { SERVICES, SERVICE_PRESETS, serviceBaseURL } from '../src/services.ts'
+
+const packageName = 'dsh-tool-somark'
+const entryId = 'tool-somark'
+
+const labels = {
+  zh: {
+    title: '选择文档解析服务', field: '解析服务', placeholder: '请选择', close: '关闭',
+    later: '稍后设置', save: '保存', saving: '保存中', saved: '已保存',
+    noKey: '无需 API Key', keyConfigured: '已配置', replaceKey: '更换',
+    optionalKey: 'API Key（选填）', keyPlaceholder: '输入所选站点的 API Key',
+    keyEnvironment: '也可通过 SOMARK_API_KEY 配置。', newKey: '输入新的 API Key',
+    invalidURL: '请输入有效的 HTTP 或 HTTPS 接口服务地址。',
+    failed: '保存失败，请重试。', unavailable: '当前配置不可编辑。',
+    'somark-cn': 'SoMark API 国内站', 'somark-global': 'SoMark API 海外站',
+    'oxr-free': 'OXR Free API', private: '私有化部署',
+  },
+  en: {
+    title: 'Choose a document parsing service', field: 'Parsing service', placeholder: 'Select a service', close: 'Close',
+    later: 'Set up later', save: 'Save', saving: 'Saving', saved: 'Saved',
+    noKey: 'No API key required', keyConfigured: 'Configured', replaceKey: 'Replace',
+    optionalKey: 'API Key (optional)', keyPlaceholder: 'Enter the API key for this site',
+    keyEnvironment: 'You can also set SOMARK_API_KEY.', newKey: 'Enter a new API key',
+    invalidURL: 'Enter a valid HTTP or HTTPS API address.',
+    failed: 'Could not save. Please try again.', unavailable: 'This configuration is read-only.',
+    'somark-cn': 'SoMark API (China)', 'somark-global': 'SoMark API (Global)',
+    'oxr-free': 'OXR Free API', private: 'Private deployment',
+  },
+}
+
+function validAddress(service, baseURL) {
+  try {
+    return serviceBaseURL(service || undefined, baseURL)
+  } catch {
+    return undefined
+  }
+}
+
+function ServiceSettings({ form, settings, onDismiss, onSaved }) {
+  const copy = document.documentElement.lang.toLowerCase().startsWith('zh') ? labels.zh : labels.en
+  const subscribe = useCallback(listener => form.subscribe(listener), [form])
+  const read = useCallback(() => form.getSnapshot(), [form])
+  const snapshot = useSyncExternalStore(subscribe, read)
+  const subscribeSettings = useCallback(listener => settings.subscribe(listener), [settings])
+  const readSettings = useCallback(() => settings.getSnapshot(), [settings])
+  const view = useSyncExternalStore(subscribeSettings, readSettings).view
+  const [draft, setDraft] = useState()
+  const [status, setStatus] = useState('')
+  const [keyDraft, setKeyDraft] = useState('')
+  const [replacingKey, setReplacingKey] = useState(false)
+  const serviceId = useId()
+  const urlId = useId()
+  const keyId = useId()
+  const current = snapshot.value ?? {}
+  const activation = onDismiss !== undefined
+  if (activation && (current.service || current.baseURL)) return null
+
+  const currentService = current.service || (current.baseURL
+    ? Object.keys(SERVICE_PRESETS).find(service => SERVICE_PRESETS[service] === current.baseURL) ?? 'private'
+    : '')
+  const service = draft?.service ?? currentService
+  const privateURL = draft?.privateURL ?? (currentService === 'private' ? current.baseURL : '') ?? ''
+  const baseURL = service === 'private' ? privateURL : SERVICE_PRESETS[service] ?? ''
+  const address = validAddress(service, baseURL)
+  const free = address === SERVICE_PRESETS['oxr-free']
+  const storedKey = view?.namespaces.find(row => row.ns === entryId)?.secrets?.some(secret =>
+    secret.path.length === 1 && secret.path[0] === 'apiKey' && secret.set)
+  const keyAddress = storedKey ? current.apiKeyBaseURL || validAddress(currentService, current.baseURL) : undefined
+  const keyConfigured = keyAddress !== undefined && keyAddress === address
+  const saving = status === 'saving'
+  const canEdit = snapshot.status === 'ready' && snapshot.writable && !saving
+
+  function change(service, privateURL) {
+    setDraft({ service, privateURL, revision: draft?.revision ?? snapshot.revision })
+    setKeyDraft('')
+    setReplacingKey(false)
+    setStatus('')
+  }
+
+  async function save(event) {
+    event.preventDefault()
+    if (!service || !canEdit) return
+    if (address === undefined) {
+      setStatus('invalidURL')
+      return
+    }
+    setStatus('saving')
+    try {
+      const ops = [
+        { op: 'set', path: ['service'], value: service },
+        { op: 'set', path: ['baseURL'], value: address },
+      ]
+      const nextKey = keyDraft.trim()
+      if (!free && nextKey) {
+        ops.push({ op: 'set', path: ['apiKey'], value: nextKey })
+        ops.push({ op: 'set', path: ['apiKeyBaseURL'], value: address })
+      } else if (keyAddress && !current.apiKeyBaseURL) {
+        ops.push({ op: 'set', path: ['apiKeyBaseURL'], value: keyAddress })
+      }
+      const success = await form.mutate(ops, draft?.revision ?? snapshot.revision)
+      if (!success) throw new Error('Configuration write rejected')
+      setDraft(undefined)
+      setKeyDraft('')
+      setReplacingKey(false)
+      setStatus('saved')
+      onSaved?.()
+    } catch {
+      setDraft(previous => previous && { ...previous, revision: form.getSnapshot().revision })
+      setStatus('failed')
+    }
+  }
+
+  const editor = (
+    <form onSubmit={save} style={{ display: 'grid', gap: 12, maxWidth: 560 }}>
+      <label htmlFor={serviceId}>{copy.field}</label>
+      <select
+        id={serviceId}
+        value={service}
+        disabled={!canEdit}
+        onChange={event => change(event.target.value, privateURL)}
+        data-modal-autofocus
+        style={{ color: 'inherit', background: 'transparent', border: '1px solid color-mix(in srgb, currentColor 24%, transparent)', borderRadius: 8, padding: '8px 10px', font: 'inherit', width: '100%' }}
+      >
+        <option value="" disabled>{copy.placeholder}</option>
+        {SERVICES.map(id => <option key={id} value={id}>{copy[id]}</option>)}
+      </select>
+      {service && (
+        <>
+          <label htmlFor={urlId}>baseURL</label>
+          <Input
+            id={urlId}
+            value={baseURL}
+            readOnly={service !== 'private'}
+            disabled={!canEdit}
+            placeholder="http://localhost:8080/api/v1"
+            onChange={event => change(service, event.target.value)}
+            spellCheck={false}
+          />
+          {free ? <span>{copy.noKey}</span> : (
+            <>
+              <label htmlFor={!keyConfigured || replacingKey ? keyId : undefined}>
+                {service === 'private' ? copy.optionalKey : 'API Key'}
+              </label>
+              {keyConfigured && !replacingKey ? (
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <span>{copy.keyConfigured}</span>
+                  <Button type="button" variant="outline" onClick={() => setReplacingKey(true)} disabled={!canEdit}>
+                    {copy.replaceKey}
+                  </Button>
+                </div>
+              ) : (
+                <>
+                  <Input
+                    id={keyId}
+                    type="password"
+                    value={keyDraft}
+                    onChange={event => {
+                      setKeyDraft(event.target.value)
+                      setDraft(previous => previous ?? { service, privateURL, revision: snapshot.revision })
+                      setStatus('')
+                    }}
+                    placeholder={replacingKey || service === 'private' ? copy.newKey : copy.keyPlaceholder}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={!canEdit}
+                  />
+                  {service !== 'private' && !keyConfigured && <span>{copy.keyEnvironment}</span>}
+                </>
+              )}
+            </>
+          )}
+        </>
+      )}
+      {snapshot.status === 'unavailable' || snapshot.status === 'ready' && !snapshot.writable
+        ? <span role="status">{copy.unavailable}</span> : null}
+      {(status === 'failed' || status === 'invalidURL') && <span role="alert">{copy[status]}</span>}
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        {activation && <Button type="button" variant="outline" onClick={onDismiss} disabled={saving}>{copy.later}</Button>}
+        <Button type="submit" disabled={!service || !canEdit}>{saving ? copy.saving : copy.save}</Button>
+        {status === 'saved' && <span role="status">{copy.saved}</span>}
+      </div>
+    </form>
+  )
+
+  return activation
+    ? <Modal open title={copy.title} closeLabel={copy.close} onClose={saving ? () => {} : onDismiss}>{editor}</Modal>
+    : <section style={{ display: 'grid', gap: 12 }} aria-label={copy.title}>{editor}</section>
+}
+
+export const inject = ['slots', 'configForms']
+
+export function apply(ctx) {
+  const form = ctx.configForms.get(entryId)
+  const settings = ctx.configForms.describe()
+  const activationSlot = 'plugins.bundle.activation'
+  const configurationSlot = 'plugins.bundle.config'
+  ctx.effect(() => ctx.slots.inject(activationSlot, () => ctx.slots.register(
+    { name: activationSlot, id: packageName, key: packageName },
+    ({ onDismiss, onOpenDetails }) => <ServiceSettings form={form} settings={settings} onDismiss={onDismiss} onSaved={onOpenDetails} />,
+  )))
+  ctx.effect(() => ctx.slots.inject(configurationSlot, () => ctx.slots.register(
+    { name: configurationSlot, id: packageName, key: packageName },
+    () => <ServiceSettings form={form} settings={settings} />,
+  )))
+}

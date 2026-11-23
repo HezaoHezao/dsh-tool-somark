@@ -8,7 +8,7 @@
 import { HarnessError } from '@deepseek-ai/dsh-llm';
 import type { SomarkElementFormatKey, SomarkElementFormatOverrides, SomarkElementFormats, SomarkErrorCode, SomarkFeatureConfig, SomarkFeatureConfigOverrides, SomarkOutputCaps, SomarkOutputFormat, SomarkParseOutput, SomarkTaskOutputs, SomarkToolResult } from './types.ts';
 /** Public SoMark API base; the parse endpoints append their paths. */
-export declare const SOMARK_DEFAULT_BASE_URL = "https://somark.tech/api/v1";
+export declare const SOMARK_DEFAULT_BASE_URL: "https://somark.cn/api/v1";
 /** Multipart task-submission endpoint. */
 export declare const SOMARK_PARSE_PATH = "/parse/async";
 /** Task-status polling endpoint. */
@@ -81,8 +81,8 @@ export declare function normalizeOutputFormats(values: readonly string[]): Somar
 export interface SubmitParseTaskOptions {
     /** Endpoint base; the parse path appends. */
     baseURL: string;
-    /** SoMark API key, sent as the multipart `api_key` field. */
-    apiKey: string;
+    /** API key, sent as the multipart `api_key` field when the service uses one. */
+    apiKey?: string;
     /** The document bytes to upload. */
     file: Uint8Array;
     /** The document file name, sent as the multipart `file` filename. */
@@ -106,8 +106,8 @@ export declare function submitParseTask(options: SubmitParseTaskOptions): Promis
 export interface PollParseTaskOptions {
     /** Endpoint base; the check path appends. */
     baseURL: string;
-    /** SoMark API key. */
-    apiKey: string;
+    /** API key, if the service uses one. */
+    apiKey?: string;
     /** The task id returned by {@link submitParseTask}. */
     taskId: string;
     /** Maximum number of polls before giving up. */

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "SoMark Document Parser",
+    "description": "Parse PDFs, images, Word, and PowerPoint into Markdown or structured JSON.",
+    "detail": "docs/DETAIL.md"
+  }
+}

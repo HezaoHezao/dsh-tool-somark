@@ -121,6 +121,76 @@ describe('somark_parse registration', () => {
 })
 
 describe('somark_parse execution', () => {
+  it.each([
+    ['somark-cn', 'https://somark.cn/api/v1', 'configured-key'],
+    ['somark-global', 'https://somark.ai/api/v1', 'configured-key'],
+    ['oxr-free', 'https://free-oxr.somark.cn/api/v1', null],
+    ['private', 'http://localhost:8080/api/v1', 'configured-key'],
+  ] as const)('uses the selected %s service for submission and polling', async (service, baseURL, expectedKey) => {
+    const fetchMock = vi.fn(async (input: string, init: RequestInit) => {
+      const body = init.body as FormData | URLSearchParams
+      expect(body.get('api_key')).toBe(expectedKey)
+      return input.endsWith('/parse/async')
+        ? jsonResponse({ data: { task_id: 't-1' } })
+        : jsonResponse({ data: { status: 'SUCCESS', result: { outputs: { markdown: 'md' } } } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call } = await mount({
+      service,
+      baseURL: service === 'private' ? `${baseURL}/` : 'https://old.example/api/v1',
+      apiKey: 'configured-key',
+      apiKeyBaseURL: baseURL,
+      pollIntervalMs: 1,
+    })
+    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).isError).toBe(false)
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${baseURL}/parse/async`, `${baseURL}/parse/async_check`,
+    ])
+    await fiber.dispose()
+  })
+
+  it('does not use a saved China key on the global endpoint', async () => {
+    vi.stubEnv('SOMARK_API_KEY', '')
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call } = await mount({
+      service: 'somark-global', apiKey: 'china-key', apiKeyBaseURL: 'https://somark.cn/api/v1',
+    })
+    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    const result = await call('somark_parse', { path: '/tmp/doc.pdf' })
+    expect(result.isError && result.error?.info?.code).toBe('NO_API_KEY')
+    expect(fetchMock).not.toHaveBeenCalled()
+    await fiber.dispose()
+  })
+
+  it('omits the key when a private deployment address changes', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
+      expect((init.body as FormData | URLSearchParams).has('api_key')).toBe(false)
+      return input.endsWith('/parse/async')
+        ? jsonResponse({ data: { task_id: 't-1' } })
+        : jsonResponse({ data: { status: 'SUCCESS', result: { outputs: { markdown: 'md' } } } })
+    }))
+    const { fiber, fs, call } = await mount({
+      service: 'private', baseURL: 'http://localhost:8081/api/v1',
+      apiKey: 'private-key', apiKeyBaseURL: 'http://localhost:8080/api/v1', pollIntervalMs: 1,
+    })
+    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).isError).toBe(false)
+    await fiber.dispose()
+  })
+
+  it('rejects a missing private URL before submitting a request', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call } = await mount({ service: 'private' })
+    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    const result = await call('somark_parse', { path: '/tmp/doc.pdf' })
+    expect(result.isError && result.error?.info?.code).toBe('CONFIG_INVALID')
+    expect(fetchMock).not.toHaveBeenCalled()
+    await fiber.dispose()
+  })
+
   it('parses a document end-to-end and renders the summary', async () => {
     const fetchMock = happyFetch()
     vi.stubGlobal('fetch', fetchMock)

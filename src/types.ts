@@ -91,6 +91,8 @@ export interface SomarkParseOutput {
   markdown?: string
   /** Parsed structured JSON, present when `json` was requested. */
   json?: JsonValue
+  /** Page count supplied in the OXR Free API task response. */
+  pageCount?: number
 }
 
 /** Normalized parse output plus the metadata extracted from the JSON payload. */

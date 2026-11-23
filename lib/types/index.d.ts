@@ -7,8 +7,9 @@
  * API mechanics live in `./client.ts`.
  * @module @deepseek-ai/dsh-tool-somark
  */
-import type { Context } from '@deepseek-ai/cordis';
+import type { Context, Volatile } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
+import { type SomarkService } from './services.ts';
 import type { SomarkElementFormatOverrides, SomarkFeatureConfigOverrides, SomarkOutputFormat } from './types.ts';
 export { DEFAULT_ELEMENT_FORMATS, DEFAULT_FEATURE_CONFIG, DEFAULT_JSON_CAP_CHARS, DEFAULT_MARKDOWN_CAP_CHARS, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_POLL_ATTEMPTS, DEFAULT_OUTPUT_FORMATS, DEFAULT_POLL_INTERVAL_MS, SOMARK_CHECK_PATH, SOMARK_DEFAULT_BASE_URL, SOMARK_PARSE_PATH, SUPPORTED_DOCUMENT_EXTENSIONS, SUPPORTED_ELEMENT_FORMAT_VALUES, SomarkError, capParseOutputs, documentExtension, extractParseOutputs, formatParseResult, isSupportedDocumentExtension, normalizeElementFormats, normalizeFeatureConfig, normalizeOutputFormats, pollParseTask, submitParseTask, } from './client.ts';
 export type { PollParseTaskOptions, SubmitParseTaskOptions, } from './client.ts';
@@ -19,9 +20,13 @@ export declare const name = "tool-somark";
 export declare const inject: string[];
 /** Plugin config: credential, endpoint, polling, upload cap, and output caps. */
 export interface Config {
-    /** SoMark API key. Falls back to `$SOMARK_API_KEY`. Empty → the tool errors. */
+    /** SoMark API key. Public SoMark endpoints fall back to `$SOMARK_API_KEY`. */
     apiKey?: string;
-    /** Endpoint base; `/parse/async` and `/parse/async_check` append. */
+    /** API base URL this key belongs to, saved by the Desktop settings form. */
+    apiKeyBaseURL?: string;
+    /** Service selected in the Desktop setup. */
+    service?: SomarkService;
+    /** API base URL for private or existing URL-based configurations. */
     baseURL?: string;
     /** Formats requested per parse when a call omits `outputFormats`. */
     outputFormats?: SomarkOutputFormat[];
@@ -40,7 +45,92 @@ export interface Config {
     /** Inclusive cap on the stringified JSON characters returned in one result. */
     jsonCapChars?: number;
 }
-export declare const Config: z<Config>;
+export declare const Config: z<Schemastery.ObjectS<NoInfer<{
+    apiKey: z<string, string, "volatile">;
+    apiKeyBaseURL: z<string, string, "volatile">;
+    service: z<"" | "somark-cn" | "somark-global" | "oxr-free" | "private", "" | "somark-cn" | "somark-global" | "oxr-free" | "private", "volatile-defined">;
+    baseURL: z<string, string, "volatile">;
+    outputFormats: z<("markdown" | "json")[], ("markdown" | "json")[], "defined">;
+    elementFormats: z<Schemastery.ObjectS<NoInfer<{
+        image: z<"url" | "base64" | "none", "url" | "base64" | "none", "plain">;
+        formula: z<"latex" | "mathml" | "ascii", "latex" | "mathml" | "ascii", "plain">;
+        table: z<"markdown" | "html" | "image", "markdown" | "html" | "image", "plain">;
+        cs: z<"image", "image", "plain">;
+    }>>, Schemastery.ObjectT<NoInfer<{
+        image: z<"url" | "base64" | "none", "url" | "base64" | "none", "plain">;
+        formula: z<"latex" | "mathml" | "ascii", "latex" | "mathml" | "ascii", "plain">;
+        table: z<"markdown" | "html" | "image", "markdown" | "html" | "image", "plain">;
+        cs: z<"image", "image", "plain">;
+    }>>, "plain">;
+    featureConfig: z<Schemastery.ObjectS<NoInfer<{
+        enable_text_cross_page: z<boolean, boolean, "plain">;
+        enable_table_cross_page: z<boolean, boolean, "plain">;
+        enable_title_level_recognition: z<boolean, boolean, "plain">;
+        enable_inline_image: z<boolean, boolean, "plain">;
+        enable_table_image: z<boolean, boolean, "plain">;
+        enable_image_understanding: z<boolean, boolean, "plain">;
+        keep_header_footer: z<boolean, boolean, "plain">;
+    }>>, Schemastery.ObjectT<NoInfer<{
+        enable_text_cross_page: z<boolean, boolean, "plain">;
+        enable_table_cross_page: z<boolean, boolean, "plain">;
+        enable_title_level_recognition: z<boolean, boolean, "plain">;
+        enable_inline_image: z<boolean, boolean, "plain">;
+        enable_table_image: z<boolean, boolean, "plain">;
+        enable_image_understanding: z<boolean, boolean, "plain">;
+        keep_header_footer: z<boolean, boolean, "plain">;
+    }>>, "plain">;
+    pollIntervalMs: z<number, number, "defined">;
+    maxPollAttempts: z<number, number, "defined">;
+    maxFileBytes: z<number, number, "defined">;
+    markdownCapChars: z<number, number, "defined">;
+    jsonCapChars: z<number, number, "defined">;
+}>>, Schemastery.ObjectT<NoInfer<{
+    apiKey: z<string, string, "volatile">;
+    apiKeyBaseURL: z<string, string, "volatile">;
+    service: z<"" | "somark-cn" | "somark-global" | "oxr-free" | "private", "" | "somark-cn" | "somark-global" | "oxr-free" | "private", "volatile-defined">;
+    baseURL: z<string, string, "volatile">;
+    outputFormats: z<("markdown" | "json")[], ("markdown" | "json")[], "defined">;
+    elementFormats: z<Schemastery.ObjectS<NoInfer<{
+        image: z<"url" | "base64" | "none", "url" | "base64" | "none", "plain">;
+        formula: z<"latex" | "mathml" | "ascii", "latex" | "mathml" | "ascii", "plain">;
+        table: z<"markdown" | "html" | "image", "markdown" | "html" | "image", "plain">;
+        cs: z<"image", "image", "plain">;
+    }>>, Schemastery.ObjectT<NoInfer<{
+        image: z<"url" | "base64" | "none", "url" | "base64" | "none", "plain">;
+        formula: z<"latex" | "mathml" | "ascii", "latex" | "mathml" | "ascii", "plain">;
+        table: z<"markdown" | "html" | "image", "markdown" | "html" | "image", "plain">;
+        cs: z<"image", "image", "plain">;
+    }>>, "plain">;
+    featureConfig: z<Schemastery.ObjectS<NoInfer<{
+        enable_text_cross_page: z<boolean, boolean, "plain">;
+        enable_table_cross_page: z<boolean, boolean, "plain">;
+        enable_title_level_recognition: z<boolean, boolean, "plain">;
+        enable_inline_image: z<boolean, boolean, "plain">;
+        enable_table_image: z<boolean, boolean, "plain">;
+        enable_image_understanding: z<boolean, boolean, "plain">;
+        keep_header_footer: z<boolean, boolean, "plain">;
+    }>>, Schemastery.ObjectT<NoInfer<{
+        enable_text_cross_page: z<boolean, boolean, "plain">;
+        enable_table_cross_page: z<boolean, boolean, "plain">;
+        enable_title_level_recognition: z<boolean, boolean, "plain">;
+        enable_inline_image: z<boolean, boolean, "plain">;
+        enable_table_image: z<boolean, boolean, "plain">;
+        enable_image_understanding: z<boolean, boolean, "plain">;
+        keep_header_footer: z<boolean, boolean, "plain">;
+    }>>, "plain">;
+    pollIntervalMs: z<number, number, "defined">;
+    maxPollAttempts: z<number, number, "defined">;
+    maxFileBytes: z<number, number, "defined">;
+    markdownCapChars: z<number, number, "defined">;
+    jsonCapChars: z<number, number, "defined">;
+}>>, "plain">;
+/** Configuration received by Cordis after schema resolution. */
+type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBaseURL'> & {
+    service: Volatile<SomarkService | ''>;
+    baseURL: Volatile<string | undefined>;
+    apiKey: Volatile<string | undefined>;
+    apiKeyBaseURL: Volatile<string | undefined>;
+};
 /**
  * Pure pending-state presenter: a read-kind card anchored at the document.
  * @param args - the validated tool arguments.
@@ -75,4 +165,4 @@ export declare function presentSomarkResult(args: {
  * @param ctx - the plugin context; registrations are effect-scoped.
  * @param config - the validated plugin configuration.
  */
-export declare function apply(ctx: Context, config: Config): void;
+export declare function apply(ctx: Context, config: RuntimeConfig): void;

@@ -289,6 +289,16 @@ describe('pollParseTask', () => {
 })
 
 describe('extractParseOutputs', () => {
+  it('uses the OXR task page count when only markdown is requested', async () => {
+    vi.stubGlobal('fetch', queuedFetch(jsonResponse({
+      data: { status: 'SUCCESS', result: { outputs: { markdown: 'md' } }, metadata: { page_num: 2 } },
+    })))
+    const outputs = await pollParseTask({
+      baseURL: 'https://free-oxr.somark.cn/api/v1', taskId: 'test', maxAttempts: 1, intervalMs: 1,
+    })
+    expect(extractParseOutputs(outputs)).toEqual({ markdown: 'md', pageCount: 2, tokenCount: 0 })
+  })
+
   it('extracts markdown, json, and numeric metadata', () => {
     expect(extractParseOutputs({
       markdown: 'md',

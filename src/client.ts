@@ -7,6 +7,7 @@
  */
 
 import { HarnessError } from '@deepseek-ai/dsh-llm'
+import { SERVICE_PRESETS } from './services.ts'
 import type {
   SomarkElementFormatKey,
   SomarkElementFormatOverrides,
@@ -22,7 +23,7 @@ import type {
 } from './types.ts'
 
 /** Public SoMark API base; the parse endpoints append their paths. */
-export const SOMARK_DEFAULT_BASE_URL = 'https://somark.tech/api/v1'
+export const SOMARK_DEFAULT_BASE_URL = SERVICE_PRESETS['somark-cn']
 /** Multipart task-submission endpoint. */
 export const SOMARK_PARSE_PATH = '/parse/async'
 /** Task-status polling endpoint. */
@@ -202,8 +203,8 @@ export function normalizeOutputFormats(values: readonly string[]): SomarkOutputF
 export interface SubmitParseTaskOptions {
   /** Endpoint base; the parse path appends. */
   baseURL: string
-  /** SoMark API key, sent as the multipart `api_key` field. */
-  apiKey: string
+  /** API key, sent as the multipart `api_key` field when the service uses one. */
+  apiKey?: string
   /** The document bytes to upload. */
   file: Uint8Array
   /** The document file name, sent as the multipart `file` filename. */
@@ -225,7 +226,7 @@ export interface SubmitParseTaskOptions {
  */
 export async function submitParseTask(options: SubmitParseTaskOptions): Promise<string> {
   const form = new FormData()
-  form.append('api_key', options.apiKey)
+  if (options.apiKey !== undefined) form.append('api_key', options.apiKey)
   form.append('file', new Blob([options.file as unknown as BlobPart]), options.fileName)
   for (const format of options.outputFormats) form.append('output_formats', format)
   form.append('element_formats', JSON.stringify(options.elementFormats))
@@ -255,8 +256,8 @@ export async function submitParseTask(options: SubmitParseTaskOptions): Promise<
 export interface PollParseTaskOptions {
   /** Endpoint base; the check path appends. */
   baseURL: string
-  /** SoMark API key. */
-  apiKey: string
+  /** API key, if the service uses one. */
+  apiKey?: string
   /** The task id returned by {@link submitParseTask}. */
   taskId: string
   /** Maximum number of polls before giving up. */
@@ -275,6 +276,8 @@ export interface PollParseTaskOptions {
  * @returns the task `outputs` on success.
  */
 export async function pollParseTask(options: PollParseTaskOptions): Promise<SomarkParseOutput> {
+  const form = new URLSearchParams({ task_id: options.taskId })
+  if (options.apiKey !== undefined) form.set('api_key', options.apiKey)
   for (let attempt = 0; attempt < options.maxAttempts; attempt++) {
     await sleep(options.intervalMs, options.signal)
     let body: { data?: unknown }
@@ -284,7 +287,7 @@ export async function pollParseTask(options: PollParseTaskOptions): Promise<Soma
         {
           method: 'POST',
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ api_key: options.apiKey, task_id: options.taskId }),
+          body: form,
           ...options.signal !== undefined ? { signal: options.signal } : {},
         },
         'SoMark status check failed',
@@ -297,14 +300,15 @@ export async function pollParseTask(options: PollParseTaskOptions): Promise<Soma
       if (error instanceof SomarkError && error.code === 'ABORTED') throw error
       continue
     }
-    const data = body.data as { status?: unknown; result?: unknown } | undefined
+    const data = body.data as { status?: unknown; result?: unknown; metadata?: { page_num?: unknown } } | undefined
     if (data?.status === 'FAILED') {
       throw new SomarkError('TASK_FAILED', `SoMark parsing task failed: ${JSON.stringify(data)}`)
     }
     if (data?.status === 'SUCCESS') {
       const result = data.result as { outputs?: unknown } | undefined
       const outputs = (result?.outputs ?? result) as SomarkParseOutput
-      return outputs
+      const pageCount = data.metadata?.page_num
+      return typeof pageCount === 'number' ? { ...outputs, pageCount } : outputs
     }
   }
   throw new SomarkError(
@@ -323,7 +327,7 @@ export async function pollParseTask(options: PollParseTaskOptions): Promise<Soma
 export function extractParseOutputs(outputs: SomarkParseOutput): SomarkTaskOutputs {
   const markdown = typeof outputs.markdown === 'string' ? outputs.markdown : ''
   const json = outputs.json
-  let pageCount = 0
+  let pageCount = outputs.pageCount ?? 0
   let tokenCount = 0
   if (json !== null && typeof json === 'object') {
     const metadata = (json as { metadata?: unknown }).metadata

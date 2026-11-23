@@ -1,7 +1,8 @@
 {
   "name": "dsh-tool-somark",
   "version": "0.1.1",
-  "description": "Model-facing SoMark document parser tool (somark_parse) for DeepSeek Harness",
+  "description": "Parse documents into Markdown or structured JSON.",
+  "icon": "./icon.png",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
@@ -10,18 +11,28 @@
       "types": "./lib/types/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./client": "./lib/desktop.js",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
+    "locale",
+    "docs/DETAIL*.md",
+    "icon.png",
     "cordis.patch.yml"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/build-desktop.mjs",
     "test": "vitest run",
     "pack": "pnpm run build && pnpm pack"
   },
   "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": ["@deepseek-ai/dsh-client-ui-settings"],
+      "external": ["@deepseek-ai/dsh-client-ui-primitives"]
+    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
@@ -48,6 +59,7 @@
     "@deepseek-ai/dsh-tool-executor-native": "0.2.3-alpha.2",
     "@deepseek-ai/dsh-tools": "0.2.3-alpha.2",
     "@types/node": "^22.10.0",
+    "esbuild": "0.28.2",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   }

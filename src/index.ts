@@ -9,7 +9,7 @@
  */
 
 import { basename } from 'node:path'
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { FsError } from '@deepseek-ai/dsh-fs'
@@ -30,10 +30,10 @@ import {
   normalizeFeatureConfig,
   normalizeOutputFormats,
   pollParseTask,
-  SOMARK_DEFAULT_BASE_URL,
   SomarkError,
   submitParseTask,
 } from './client.ts'
+import { SERVICES, SERVICE_PRESETS, serviceBaseURL, type SomarkService } from './services.ts'
 import type {
   SomarkElementFormatOverrides,
   SomarkFeatureConfigOverrides,
@@ -96,9 +96,13 @@ export const inject = ['tools', 'fs']
 
 /** Plugin config: credential, endpoint, polling, upload cap, and output caps. */
 export interface Config {
-  /** SoMark API key. Falls back to `$SOMARK_API_KEY`. Empty → the tool errors. */
+  /** SoMark API key. Public SoMark endpoints fall back to `$SOMARK_API_KEY`. */
   apiKey?: string
-  /** Endpoint base; `/parse/async` and `/parse/async_check` append. */
+  /** API base URL this key belongs to, saved by the Desktop settings form. */
+  apiKeyBaseURL?: string
+  /** Service selected in the Desktop setup. */
+  service?: SomarkService
+  /** API base URL for private or existing URL-based configurations. */
   baseURL?: string
   /** Formats requested per parse when a call omits `outputFormats`. */
   outputFormats?: SomarkOutputFormat[]
@@ -118,9 +122,11 @@ export interface Config {
   jsonCapChars?: number
 }
 
-export const Config: z<Config> = z.object({
-  apiKey: z.string(),
-  baseURL: z.string().default(SOMARK_DEFAULT_BASE_URL),
+export const Config = z.object({
+  apiKey: z.string().role('secret').volatile(),
+  apiKeyBaseURL: z.string().volatile(),
+  service: z.union(['', ...SERVICES] as const).default('').description('Document parsing service').volatile(),
+  baseURL: z.string().description('Document parsing API base URL').volatile(),
   outputFormats: z.array(z.union(['markdown', 'json'] as const)).default([...DEFAULT_OUTPUT_FORMATS]),
   elementFormats: z.object({
     image: z.union(['url', 'base64', 'none'] as const),
@@ -144,12 +150,15 @@ export const Config: z<Config> = z.object({
   jsonCapChars: z.number().default(DEFAULT_JSON_CAP_CHARS),
 })
 
-/**
- * Complete config after schemastery applies every field default. `apiKey`
- * stays optional: absent means "fall back to the environment", and the
- * `??` fallback in `execute` must remain reachable.
- */
-type ResolvedConfig = Required<Omit<Config, 'apiKey'>> & { apiKey?: string }
+/** Configuration received by Cordis after schema resolution. */
+type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBaseURL'> & {
+  service: Volatile<SomarkService | ''>
+  baseURL: Volatile<string | undefined>
+  apiKey: Volatile<string | undefined>
+  apiKeyBaseURL: Volatile<string | undefined>
+}
+
+type ResolvedConfig = Required<RuntimeConfig>
 
 /** Numeric config fields must be positive whole numbers. */
 function assertPositiveInteger(field: string, value: number): void {
@@ -189,7 +198,7 @@ export function presentSomarkResult(args: { path: string }): { card: 'generic'; 
  * @param ctx - the plugin context; registrations are effect-scoped.
  * @param config - the validated plugin configuration.
  */
-export function apply(ctx: Context, config: Config): void {
+export function apply(ctx: Context, config: RuntimeConfig): void {
   // schemastery (Config) has already filled every defaulted field.
   const resolved = config as ResolvedConfig
   const elementFormats = normalizeElementFormats(resolved.elementFormats)
@@ -251,11 +260,23 @@ export function apply(ctx: Context, config: Config): void {
           `Unsupported document extension "${label}"; supported: PDF, images, DOC/DOCX, PPT/PPTX`,
         )
       }
-      const apiKey = resolved.apiKey ?? launchEnvironmentOf(ctx).get('SOMARK_API_KEY')?.value ?? ''
-      if (apiKey.length === 0) {
+      const service = resolved.service.get() || undefined
+      let baseURL: string
+      try {
+        baseURL = serviceBaseURL(service, resolved.baseURL.get())
+      } catch (error) {
+        throw new SomarkError('CONFIG_INVALID', 'Set a valid private API base URL in the SoMark plugin configuration.', { cause: error })
+      }
+      const isFree = baseURL === SERVICE_PRESETS['oxr-free']
+      const keyAddress = resolved.apiKeyBaseURL.get()
+      const configuredKey = !keyAddress || keyAddress === baseURL ? resolved.apiKey.get() : undefined
+      const apiKey = isFree
+        ? undefined
+        : configuredKey ?? (service === 'private' ? undefined : launchEnvironmentOf(ctx).get('SOMARK_API_KEY')?.value)
+      if (!isFree && service !== 'private' && !apiKey) {
         throw new SomarkError(
           'NO_API_KEY',
-          'No SoMark API key. Set SOMARK_API_KEY in the environment or configure tool-somark.apiKey.',
+          'No API key for this SoMark endpoint. Enter the selected site’s key on the SoMark plugin page or set SOMARK_API_KEY.',
         )
       }
       let bytes: Uint8Array
@@ -274,7 +295,7 @@ export function apply(ctx: Context, config: Config): void {
         ? normalizeOutputFormats(args.outputFormats)
         : outputFormats
       const taskId = await submitParseTask({
-        baseURL: resolved.baseURL,
+        baseURL,
         apiKey,
         file: bytes,
         fileName: basename(args.path),
@@ -284,7 +305,7 @@ export function apply(ctx: Context, config: Config): void {
         signal: exec.signal,
       })
       const outputs = await pollParseTask({
-        baseURL: resolved.baseURL,
+        baseURL,
         apiKey,
         taskId,
         maxAttempts: resolved.maxPollAttempts,

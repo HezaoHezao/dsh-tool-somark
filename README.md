@@ -1,6 +1,6 @@
 # dsh-tool-somark
 
-A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin that gives the model a `somark_parse` tool: parse PDFs, images, Word, and PowerPoint files into structure-preserving Markdown and JSON through the [SoMark](https://somark.tech) document-parsing API, with page and token counts.
+Parse PDFs, images, Word, and PowerPoint into Markdown or structured JSON with `somark_parse` in [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
 The document read goes through `ctx.fs`, so any mounted filesystem policy applies to the read. Parsed content is returned as data and must never be executed.
 
@@ -23,16 +23,27 @@ Version 0.1.1 ships compiled JavaScript and needs no installation script approva
 ## Requirements
 
 - DeepSeek Harness `0.2.2-rc.5` or `0.2.3-alpha.2` with the base bundle (`@deepseek-ai/dsh-base`), which provides `ctx.tools` and `ctx.fs`.
-- A SoMark API key. Set `SOMARK_API_KEY` in the environment or configure `apiKey` below. SoMark is an external paid service and receives the uploaded document contents.
+- SoMark API requires an API key. Enter it in the plugin settings or set `SOMARK_API_KEY` in the environment. OXR Free API requires no key.
 
 ## Config
 
-All fields optional; defaults apply when omitted.
+Choose a service when you first enable the plugin in Desktop. Enter its API key below `baseURL` if needed. The plugin detail page shows whether a key is configured and lets you replace it. A key saved here belongs to the address selected when saving.
+
+| Service | `service` | `baseURL` |
+| --- | --- | --- |
+| SoMark API (China) | `somark-cn` | `https://somark.cn/api/v1` |
+| SoMark API (Global) | `somark-global` | `https://somark.ai/api/v1` |
+| OXR Free API | `oxr-free` | `https://free-oxr.somark.cn/api/v1` |
+| Private deployment | `private` | Enter your deployment's API base URL. |
+
+The public presets fill `baseURL` automatically. Existing profiles with only `baseURL` still use that address. When both fields are absent, the plugin uses SoMark API (China). An explicitly selected private deployment uses its configured `apiKey` if supplied.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `apiKey` | unset | SoMark API key `$SOMARK_API_KEY` Empty → the tool errors at execution. |
-| `baseURL` | `https://somark.tech/api/v1` | API base; `/parse/async` and `/parse/async_check` append. |
+| `apiKey` | unset | SoMark API key. Public SoMark presets fall back to `SOMARK_API_KEY`. |
+| `apiKeyBaseURL` | unset | Address the configured `apiKey` belongs to. The plugin form fills this when saving a key. |
+| `service` | unset | Service preset from the table above. |
+| `baseURL` | resolved from `service` | API base for private or existing URL-based configurations. `/parse/async` and `/parse/async_check` append. |
 | `outputFormats` | `['markdown', 'json']` | Formats requested when a call omits `outputFormats`. |
 | `elementFormats` | `{ image: 'url', formula: 'latex', table: 'html', cs: 'image' }` | Partial per-element rendering-format overrides. |
 | `featureConfig` | cross-page off, inline image / table image / image understanding on, header-footer off | Partial feature-switch overrides. |
@@ -47,7 +58,7 @@ Example profile patch (`cordis.patch.yml` in the profile, or a `--patch` overlay
 ```yaml
 - id: tool-somark
   config:
-    apiKey: 'sk-…'
+    service: oxr-free
 ```
 
 Invalid element/feature/output-format values fail the plugin load with a `CONFIG_INVALID` error rather than being silently accepted.
@@ -63,11 +74,11 @@ Failures carry machine-routable codes on the tool result: `NO_API_KEY`, `DOCUMEN
 ```sh
 pnpm install
 pnpm test        # vitest
-pnpm run build   # tsc → lib/
+pnpm run build   # compile the host plugin and Desktop client into lib/
 pnpm run pack    # rebuild and generate a tarball for dsh plugin add
 ```
 
-Commit the regenerated `lib/` files with source changes. A Git install uses this output directly, including the JavaScript entry point and TypeScript declarations.
+Commit the regenerated `lib/` files with source changes. A Git install uses the compiled host plugin, Desktop client, and TypeScript declarations directly.
 
 ## Known Limitations and Deferred Work
 
