@@ -14,13 +14,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AddressInfo } from 'node:net'
 import { Context } from '@deepseek-ai/cordis'
-import { CallId } from '@deepseek-ai/dsh-llm'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import ToolRuntime from '@deepseek-ai/dsh-tools'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import * as ToolSomark from '../src/index.ts'
-
-const testToolSignal = new AbortController().signal
+import { executeTool } from './execute-tool.ts'
 
 let server: Server
 let base: string
@@ -81,8 +81,10 @@ beforeEach(async () => {
   writeFileSync(join(tmpDir, 'sample.pdf'), 'hello from somark')
 
   ctx = new Context()
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(LocalFileSystem)
   fiber = await ctx.plugin(ToolSomark, { apiKey: 'k', baseURL: base, pollIntervalMs: 1 })
 })
@@ -93,14 +95,9 @@ afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => { resolve() }))
 })
 
-let counter = 0
-function call(name: string, args: unknown): Promise<ToolExecutionResult> {
-  return ctx.tools.execute({ signal: testToolSignal, callId: CallId(`call-${++counter}`), name, arguments: args })
-}
-
 describe('somark_parse integration over the real stack', () => {
   it('uploads the document, polls to completion, and renders the parse result', async () => {
-    const out = await call('somark_parse', { path: join(tmpDir, 'sample.pdf') })
+    const out = await executeTool(ctx, 'somark_parse', { path: join(tmpDir, 'sample.pdf') })
     expect(out.isError).toBe(false)
     const text = out.content.map(b => b.type === 'text' ? b.text : '').join('')
     expect(text).toContain('Parsed 2 page(s), 7 token(s).')
@@ -117,13 +114,13 @@ describe('somark_parse integration over the real stack', () => {
 
   it('surfaces a SoMark task failure through the real stack', async () => {
     checkStatus = 'FAILED'
-    const out = await call('somark_parse', { path: join(tmpDir, 'sample.pdf') })
+    const out = await executeTool(ctx, 'somark_parse', { path: join(tmpDir, 'sample.pdf') })
     expect(out.isError).toBe(true)
     expect(out.error?.info?.code).toBe('TASK_FAILED')
   })
 
   it('surfaces a missing file through the real filesystem backend', async () => {
-    const out = await call('somark_parse', { path: join(tmpDir, 'missing.pdf') })
+    const out = await executeTool(ctx, 'somark_parse', { path: join(tmpDir, 'missing.pdf') })
     expect(out.isError).toBe(true)
     expect(out.error?.info?.code).toBe('DOCUMENT_NOT_FOUND')
   })

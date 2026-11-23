@@ -4,7 +4,7 @@
  * @module @deepseek-ai/dsh-tool-somark/types
  */
 
-import type { JsonValue } from '@deepseek-ai/dsh-session'
+type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 
 /** One format the SoMark parser can produce per document. */
 export type SomarkOutputFormat = 'markdown' | 'json'

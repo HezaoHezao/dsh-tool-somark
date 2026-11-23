@@ -6,22 +6,23 @@ The document read goes through `ctx.fs`, so any mounted filesystem policy applie
 
 ## Install
 
+In DeepSeek Harness Desktop, open **Plugins**, add a plugin, and enter the repository URL `https://github.com/SoMarkAI/dsh-tool-somark` or the absolute path to a prebuilt `.tgz` file.
+
+With the DSH CLI, install into the profile you use:
+
 ```sh
-# from npm (once published)
-dsh plugin --profile <name> add dsh-tool-somark
+# From GitHub
+dsh plugin --profile web add github:SoMarkAI/dsh-tool-somark
 
-# from a tarball
-dsh plugin --profile <name> add ./dsh-tool-somark-0.1.0.tgz
-
-# from git (requires the package's `prepare` build; see the harness docs)
-dsh plugin --profile <name> add github:you/dsh-tool-somark
+# From a prebuilt tarball
+dsh plugin --profile web add ./dsh-tool-somark-0.1.1.tgz
 ```
 
-Then boot the profile; the `somark_parse` tool registers automatically. The plugin is also usable as a plain library dependency for programmatic parsing (`src/client.ts` exports the API client).
+Version 0.1.1 ships compiled JavaScript and needs no installation script approval. Then boot the profile to register `somark_parse`. The package also exports the API client for programmatic use.
 
 ## Requirements
 
-- A DeepSeek Harness profile with the base bundle (`@deepseek-ai/dsh-base`), which provides `ctx.tools` and `ctx.fs`.
+- DeepSeek Harness `0.2.2-rc.5` or `0.2.3-alpha.2` with the base bundle (`@deepseek-ai/dsh-base`), which provides `ctx.tools` and `ctx.fs`.
 - A SoMark API key. Set `SOMARK_API_KEY` in the environment or configure `apiKey` below. SoMark is an external paid service and receives the uploaded document contents.
 
 ## Config
@@ -61,10 +62,12 @@ Failures carry machine-routable codes on the tool result: `NO_API_KEY`, `DOCUMEN
 
 ```sh
 pnpm install
-pnpm test        # vitest (79 tests, 100% src coverage)
-pnpm build       # tsc → lib/
-pnpm pack        # tarball for dsh plugin add
+pnpm test        # vitest
+pnpm run build   # tsc → lib/
+pnpm run pack    # rebuild and generate a tarball for dsh plugin add
 ```
+
+Commit the regenerated `lib/` files with source changes. A Git install uses this output directly, including the JavaScript entry point and TypeScript declarations.
 
 ## Known Limitations and Deferred Work
 

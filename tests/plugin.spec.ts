@@ -7,9 +7,10 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { CallId } from '@deepseek-ai/dsh-llm'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { FileSystem, FsError, FsTargetKey, FsVersion } from '@deepseek-ai/dsh-fs'
 import type { FsInfo, FsTarget } from '@deepseek-ai/dsh-fs'
 import * as ToolSomark from '../src/index.ts'
@@ -20,8 +21,7 @@ import {
   presentSomarkResult,
 } from '../src/index.ts'
 import type { SomarkElementFormatOverrides } from '../src/index.ts'
-
-const testToolSignal = new AbortController().signal
+import { executeTool } from './execute-tool.ts'
 
 /** An in-memory fake `ctx.fs` provider for the tool under test. */
 class FakeFs extends FileSystem {
@@ -83,13 +83,13 @@ function happyFetch(): ReturnType<typeof vi.fn> {
 /** Mount the registry, fake fs, and tool plugin; return an executor helper. */
 async function mount(config?: ToolSomark.Config) {
   const ctx = new Context()
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(FakeFs)
   const fiber = await ctx.plugin(ToolSomark, config ?? {})
-  let counter = 0
-  const call = (name: string, args: unknown): Promise<ToolExecutionResult> =>
-    ctx.tools.execute({ signal: testToolSignal, callId: CallId(`call-${++counter}`), name, arguments: args })
+  const call = (name: string, args: unknown) => executeTool(ctx, name, args)
   return { ctx, fiber, fs: ctx.fs as FakeFs, call }
 }
 
@@ -321,10 +321,6 @@ describe('somark_parse config validation', () => {
     ['a zero markdownCapChars', { markdownCapChars: 0 }, /markdownCapChars must be a positive integer/],
     ['a zero jsonCapChars', { jsonCapChars: 0 }, /jsonCapChars must be a positive integer/],
   ])('rejects %s at load', async (_label, config, message) => {
-    const ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(FakeFs)
-    await expect(ctx.plugin(ToolSomark, config)).rejects.toThrow(message)
+    await expect(mount(config)).rejects.toThrow(message)
   })
 })
