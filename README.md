@@ -15,10 +15,10 @@ With the DSH CLI, install into the profile you use:
 dsh plugin --profile web add github:SoMarkAI/dsh-tool-somark
 
 # From a prebuilt tarball
-dsh plugin --profile web add ./dsh-tool-somark-0.1.1.tgz
+dsh plugin --profile web add ./dsh-tool-somark-0.1.2.tgz
 ```
 
-Version 0.1.1 ships compiled JavaScript and needs no installation script approval. Then boot the profile to register `somark_parse`. The package also exports the API client for programmatic use.
+The package ships compiled JavaScript and needs no installation script approval. Then boot the profile to register `somark_parse`. The package also exports the API client for programmatic use.
 
 ## Requirements
 

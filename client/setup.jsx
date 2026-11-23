@@ -1,14 +1,19 @@
 import React, { useCallback, useId, useState, useSyncExternalStore } from 'react'
-import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input, Modal, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
 import { SERVICES, SERVICE_PRESETS, serviceBaseURL } from '../src/services.ts'
 
 const packageName = 'dsh-tool-somark'
 const entryId = 'tool-somark'
+const fieldSurface = {
+  border: '0.5px solid var(--dsw-alias-border-l4)',
+  borderRadius: 'var(--dsw-radius-md)',
+  background: 'var(--dsw-alias-bg-layer-1)',
+}
 
 const labels = {
   zh: {
     title: '选择文档解析服务', field: '解析服务', placeholder: '请选择', close: '关闭',
-    later: '稍后设置', save: '保存', saving: '保存中', saved: '已保存',
+    later: '稍后设置', cancel: '取消', save: '保存', saving: '保存中', saved: '已保存',
     noKey: '无需 API Key', keyConfigured: '已配置', replaceKey: '更换',
     optionalKey: 'API Key（选填）', keyPlaceholder: '输入所选站点的 API Key',
     keyEnvironment: '也可通过 SOMARK_API_KEY 配置。', newKey: '输入新的 API Key',
@@ -19,7 +24,7 @@ const labels = {
   },
   en: {
     title: 'Choose a document parsing service', field: 'Parsing service', placeholder: 'Select a service', close: 'Close',
-    later: 'Set up later', save: 'Save', saving: 'Saving', saved: 'Saved',
+    later: 'Set up later', cancel: 'Cancel', save: 'Save', saving: 'Saving', saved: 'Saved',
     noKey: 'No API key required', keyConfigured: 'Configured', replaceKey: 'Replace',
     optionalKey: 'API Key (optional)', keyPlaceholder: 'Enter the API key for this site',
     keyEnvironment: 'You can also set SOMARK_API_KEY.', newKey: 'Enter a new API key',
@@ -60,6 +65,7 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
   const currentService = current.service || (current.baseURL
     ? Object.keys(SERVICE_PRESETS).find(service => SERVICE_PRESETS[service] === current.baseURL) ?? 'private'
     : '')
+  const currentAddress = validAddress(currentService, current.baseURL)
   const service = draft?.service ?? currentService
   const privateURL = draft?.privateURL ?? (currentService === 'private' ? current.baseURL : '') ?? ''
   const baseURL = service === 'private' ? privateURL : SERVICE_PRESETS[service] ?? ''
@@ -67,10 +73,22 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
   const free = address === SERVICE_PRESETS['oxr-free']
   const storedKey = view?.namespaces.find(row => row.ns === entryId)?.secrets?.some(secret =>
     secret.path.length === 1 && secret.path[0] === 'apiKey' && secret.set)
-  const keyAddress = storedKey ? current.apiKeyBaseURL || validAddress(currentService, current.baseURL) : undefined
+  const keyAddress = storedKey ? current.apiKeyBaseURL || currentAddress : undefined
   const keyConfigured = keyAddress !== undefined && keyAddress === address
   const saving = status === 'saving'
   const canEdit = snapshot.status === 'ready' && snapshot.writable && !saving
+  const nextKey = free ? '' : keyDraft.trim()
+  const hasChanges = nextKey !== '' || (draft !== undefined && (
+    service !== currentService
+    || (service === 'private' && (address ?? privateURL.trim()) !== (currentAddress ?? current.baseURL?.trim() ?? ''))
+  ))
+  const canSave = canEdit && Boolean(service) && hasChanges
+
+  function resetDraft() {
+    setDraft(undefined)
+    setKeyDraft('')
+    setReplacingKey(false)
+  }
 
   function change(service, privateURL) {
     setDraft({ service, privateURL, revision: draft?.revision ?? snapshot.revision })
@@ -81,7 +99,7 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
 
   async function save(event) {
     event.preventDefault()
-    if (!service || !canEdit) return
+    if (!canSave) return
     if (address === undefined) {
       setStatus('invalidURL')
       return
@@ -92,8 +110,7 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
         { op: 'set', path: ['service'], value: service },
         { op: 'set', path: ['baseURL'], value: address },
       ]
-      const nextKey = keyDraft.trim()
-      if (!free && nextKey) {
+      if (nextKey) {
         ops.push({ op: 'set', path: ['apiKey'], value: nextKey })
         ops.push({ op: 'set', path: ['apiKeyBaseURL'], value: address })
       } else if (keyAddress && !current.apiKeyBaseURL) {
@@ -101,9 +118,7 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
       }
       const success = await form.mutate(ops, draft?.revision ?? snapshot.revision)
       if (!success) throw new Error('Configuration write rejected')
-      setDraft(undefined)
-      setKeyDraft('')
-      setReplacingKey(false)
+      resetDraft()
       setStatus('saved')
       onSaved?.()
     } catch {
@@ -121,7 +136,7 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
         disabled={!canEdit}
         onChange={event => change(event.target.value, privateURL)}
         data-modal-autofocus
-        style={{ color: 'inherit', background: 'transparent', border: '1px solid color-mix(in srgb, currentColor 24%, transparent)', borderRadius: 8, padding: '8px 10px', font: 'inherit', width: '100%' }}
+        style={{ ...fieldSurface, color: 'var(--dsw-alias-label-primary)', minHeight: 33, paddingInline: 8, font: 'inherit', fontSize: 14, width: '100%' }}
       >
         <option value="" disabled>{copy.placeholder}</option>
         {SERVICES.map(id => <option key={id} value={id}>{copy[id]}</option>)}
@@ -144,9 +159,12 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
                 {service === 'private' ? copy.optionalKey : 'API Key'}
               </label>
               {keyConfigured && !replacingKey ? (
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <span>{copy.keyConfigured}</span>
-                  <Button type="button" variant="outline" onClick={() => setReplacingKey(true)} disabled={!canEdit}>
+                <div style={{ ...fieldSurface, display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between', minHeight: 32, paddingInline: 8 }}>
+                  <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 14, color: 'var(--dsw-alias-label-secondary)' }}>
+                    <StateDot state="done" />
+                    {copy.keyConfigured}
+                  </span>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setReplacingKey(true)} disabled={!canEdit}>
                     {copy.replaceKey}
                   </Button>
                 </div>
@@ -163,6 +181,7 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
                     }}
                     placeholder={replacingKey || service === 'private' ? copy.newKey : copy.keyPlaceholder}
                     autoComplete="off"
+                    autoFocus={replacingKey}
                     spellCheck={false}
                     disabled={!canEdit}
                   />
@@ -176,11 +195,18 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
       {snapshot.status === 'unavailable' || snapshot.status === 'ready' && !snapshot.writable
         ? <span role="status">{copy.unavailable}</span> : null}
       {(status === 'failed' || status === 'invalidURL') && <span role="alert">{copy[status]}</span>}
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-        {activation && <Button type="button" variant="outline" onClick={onDismiss} disabled={saving}>{copy.later}</Button>}
-        <Button type="submit" disabled={!service || !canEdit}>{saving ? copy.saving : copy.save}</Button>
-        {status === 'saved' && <span role="status">{copy.saved}</span>}
-      </div>
+      {(activation || hasChanges || replacingKey || saving) && (
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', alignItems: 'center' }}>
+          <Button type="button" variant="ghost" onClick={activation ? onDismiss : () => {
+            resetDraft()
+            setStatus('')
+          }} disabled={saving}>{activation ? copy.later : copy.cancel}</Button>
+          <Button type="submit" variant="primary" disabled={!canSave}>{saving ? copy.saving : copy.save}</Button>
+        </div>
+      )}
+      <span role="status" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)' }}>
+        {status === 'saved' ? copy.saved : ''}
+      </span>
     </form>
   )
 
