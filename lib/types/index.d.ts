@@ -56,6 +56,11 @@ export interface Config {
     logoutAttempt?: string;
     /** Changes when the plugin page withdraws the sign-in of `loginSite` still waiting for the browser. */
     cancelAttempt?: string;
+    /**
+     * Changes when the plugin page switches the parsing service: every site is signed out, then
+     * `loginSite` (when not empty) is signed in.
+     */
+    switchAttempt?: string;
     /** What the plugin page shows for each site's sign-in. Written by the plugin, never by hand. */
     signInStatus?: Partial<Record<ProjectSite, SignInStatus>>;
 }
@@ -124,6 +129,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     loginAttempt: z<string, string, "volatile-defined">;
     logoutAttempt: z<string, string, "volatile-defined">;
     cancelAttempt: z<string, string, "volatile-defined">;
+    switchAttempt: z<string, string, "volatile-defined">;
     signInStatus: z<NoInfer<Schemastery.ObjectS<NoInfer<{
         cn: z<Schemastery.ObjectS<NoInfer<{
             state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
@@ -255,6 +261,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     loginAttempt: z<string, string, "volatile-defined">;
     logoutAttempt: z<string, string, "volatile-defined">;
     cancelAttempt: z<string, string, "volatile-defined">;
+    switchAttempt: z<string, string, "volatile-defined">;
     signInStatus: z<NoInfer<Schemastery.ObjectS<NoInfer<{
         cn: z<Schemastery.ObjectS<NoInfer<{
             state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
@@ -344,7 +351,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     }>>>, "volatile">;
 }>>, "plain">;
 /** Configuration received by Cordis after schema resolution. */
-type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBaseURL' | 'apiKeySavedAt' | 'loginSite' | 'loginAttempt' | 'logoutAttempt' | 'cancelAttempt' | 'signInStatus'> & {
+type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBaseURL' | 'apiKeySavedAt' | 'loginSite' | 'loginAttempt' | 'logoutAttempt' | 'cancelAttempt' | 'switchAttempt' | 'signInStatus'> & {
     service: Volatile<SomarkService | ''>;
     baseURL: Volatile<string | undefined>;
     apiKey: Volatile<string | undefined>;
@@ -354,6 +361,7 @@ type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBase
     loginAttempt: Volatile<string>;
     logoutAttempt: Volatile<string>;
     cancelAttempt: Volatile<string>;
+    switchAttempt: Volatile<string>;
     signInStatus: Volatile<Partial<Record<ProjectSite, SignInStatus>> | undefined>;
 };
 /**
