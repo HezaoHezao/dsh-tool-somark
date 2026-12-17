@@ -19,6 +19,8 @@ const labels = {
     keyEnvironment: '也可通过 SOMARK_API_KEY 配置。', newKey: '输入新的 API Key',
     invalidURL: '请输入有效的 HTTP 或 HTTPS 接口服务地址。',
     failed: '保存失败，请重试。', unavailable: '当前配置不可编辑。',
+    signIn: '登录并选择项目', signingIn: '正在打开浏览器，请在页面上登录并选择项目。',
+    signInFailed: '登录没有发起，请重试。',
     'somark-cn': 'SoMark API 国内站', 'somark-global': 'SoMark API 海外站',
     'oxr-free': 'OXR Free API', private: '私有化部署',
   },
@@ -30,6 +32,8 @@ const labels = {
     keyEnvironment: 'You can also set SOMARK_API_KEY.', newKey: 'Enter a new API key',
     invalidURL: 'Enter a valid HTTP or HTTPS API address.',
     failed: 'Could not save. Please try again.', unavailable: 'This configuration is read-only.',
+    signIn: 'Sign in and choose a project', signingIn: 'Opening the browser. Sign in there and choose a project.',
+    signInFailed: 'Could not start sign-in. Please try again.',
     'somark-cn': 'SoMark API (China)', 'somark-global': 'SoMark API (Global)',
     'oxr-free': 'OXR Free API', private: 'Private deployment',
   },
@@ -71,6 +75,7 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
   const baseURL = service === 'private' ? privateURL : SERVICE_PRESETS[service] ?? ''
   const address = validAddress(service, baseURL)
   const free = address === SERVICE_PRESETS['oxr-free']
+  const official = service === 'somark-cn' || service === 'somark-global'
   const storedKey = view?.namespaces.find(row => row.ns === entryId)?.secrets?.some(secret =>
     secret.path.length === 1 && secret.path[0] === 'apiKey' && secret.set)
   const keyAddress = storedKey ? current.apiKeyBaseURL || currentAddress : undefined
@@ -95,6 +100,20 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
     setKeyDraft('')
     setReplacingKey(false)
     setStatus('')
+  }
+
+  async function signIn() {
+    if (!canEdit || !official) return
+    setStatus('signingIn')
+    try {
+      const success = await form.mutate([
+        { op: 'set', path: ['loginSite'], value: service === 'somark-global' ? 'ai' : 'cn' },
+        { op: 'set', path: ['loginAttempt'], value: String(Date.now()) },
+      ], draft?.revision ?? snapshot.revision)
+      if (!success) throw new Error('Configuration write rejected')
+    } catch {
+      setStatus('signInFailed')
+    }
   }
 
   async function save(event) {
@@ -188,13 +207,21 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
                   {service !== 'private' && !keyConfigured && <span>{copy.keyEnvironment}</span>}
                 </>
               )}
+              {official && (
+                <>
+                  <Button type="button" variant="ghost" onClick={signIn} disabled={!canEdit || status === 'signingIn'}>
+                    {copy.signIn}
+                  </Button>
+                  {status === 'signingIn' && <span role="status">{copy.signingIn}</span>}
+                </>
+              )}
             </>
           )}
         </>
       )}
       {snapshot.status === 'unavailable' || snapshot.status === 'ready' && !snapshot.writable
         ? <span role="status">{copy.unavailable}</span> : null}
-      {(status === 'failed' || status === 'invalidURL') && <span role="alert">{copy[status]}</span>}
+      {(status === 'failed' || status === 'invalidURL' || status === 'signInFailed') && <span role="alert">{copy[status]}</span>}
       {(activation || hasChanges || replacingKey || saving) && (
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', alignItems: 'center' }}>
           <Button type="button" variant="ghost" onClick={activation ? onDismiss : () => {

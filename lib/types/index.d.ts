@@ -1,22 +1,23 @@
 /**
- * Model-facing `somark_parse` tool over the SoMark document-parsing API. The
- * tool reads the document through `ctx.fs` (so mounted filesystem policy
- * applies), uploads it to the configured SoMark endpoint, polls the async task
- * to completion, and returns the parsed Markdown plus page/token metadata.
- * This package owns schemas, config validation, limits, and presentation; the
- * API mechanics live in `./client.ts`.
+ * Model-facing SoMark tools over the SoMark document-parsing API.
+ * `somark_parse` reads the document through `ctx.fs` (so mounted filesystem
+ * policy applies), uploads it to the configured SoMark endpoint, polls the
+ * async task to completion, and returns the parsed Markdown plus page/token
+ * metadata. `somark_usage` reports the remaining pages and the pages each
+ * project used. This package owns schemas, config validation, limits, and
+ * presentation; the API mechanics live in `./client.ts`.
  * @module @deepseek-ai/dsh-tool-somark
  */
 import type { Context, Volatile } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
 import { type SomarkService } from './services.ts';
 import type { SomarkElementFormatOverrides, SomarkFeatureConfigOverrides, SomarkOutputFormat } from './types.ts';
-export { DEFAULT_ELEMENT_FORMATS, DEFAULT_FEATURE_CONFIG, DEFAULT_JSON_CAP_CHARS, DEFAULT_MARKDOWN_CAP_CHARS, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_POLL_ATTEMPTS, DEFAULT_OUTPUT_FORMATS, DEFAULT_POLL_INTERVAL_MS, SOMARK_CHECK_PATH, SOMARK_DEFAULT_BASE_URL, SOMARK_PARSE_PATH, SUPPORTED_DOCUMENT_EXTENSIONS, SUPPORTED_ELEMENT_FORMAT_VALUES, SomarkError, capParseOutputs, documentExtension, extractParseOutputs, formatParseResult, isSupportedDocumentExtension, normalizeElementFormats, normalizeFeatureConfig, normalizeOutputFormats, pollParseTask, submitParseTask, } from './client.ts';
-export type { PollParseTaskOptions, SubmitParseTaskOptions, } from './client.ts';
-export type { SomarkCsFormat, SomarkElementFormatKey, SomarkElementFormatOverrides, SomarkElementFormats, SomarkFeatureConfig, SomarkFeatureConfigOverrides, SomarkFormulaFormat, SomarkImageFormat, SomarkOutputCaps, SomarkOutputFormat, SomarkParseOutput, SomarkTableFormat, SomarkTaskOutputs, SomarkToolResult, } from './types.ts';
+export { DEFAULT_ELEMENT_FORMATS, DEFAULT_FEATURE_CONFIG, DEFAULT_JSON_CAP_CHARS, DEFAULT_MARKDOWN_CAP_CHARS, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_POLL_ATTEMPTS, DEFAULT_MAX_RETRIES, DEFAULT_OUTPUT_FORMATS, DEFAULT_POLL_INTERVAL_MS, DEFAULT_RETRY_BASE_MS, OXR_DOCUMENT_EXTENSIONS, OXR_LIMITS, OXR_MAX_BYTES, OXR_MAX_PAGES, POLL_MAX_TRANSIENT_FAILURES, SOMARK_CHECK_PATH, SOMARK_DEFAULT_BASE_URL, SOMARK_PARSE_PATH, SOMARK_USAGE_PATH, SUPPORTED_DOCUMENT_EXTENSIONS, SUPPORTED_ELEMENT_FORMAT_VALUES, SomarkError, capParseOutputs, documentExtension, extractParseOutputs, fetchUsage, formatParseResult, formatUsage, isSupportedDocumentExtension, normalizeElementFormats, normalizeFeatureConfig, normalizeOutputFormats, oxrRefusal, oxrSizeRefusal, oxrTypeRefusal, parseUsage, pdfPageCount, pollParseTask, submitParseTask, taskStatus, usageFilters, } from './client.ts';
+export type { FetchUsageOptions, PollParseTaskOptions, SubmitParseTaskOptions, } from './client.ts';
+export type { SomarkCsFormat, SomarkElementFormatKey, SomarkElementFormatOverrides, SomarkElementFormats, SomarkEndpoint, SomarkFeatureConfig, SomarkFeatureConfigOverrides, SomarkFormulaFormat, SomarkImageFormat, SomarkOutputCaps, SomarkOutputFormat, SomarkParseOutput, SomarkTableFormat, SomarkTaskOutputs, SomarkTier, SomarkToolResult, SomarkUsage, SomarkUsageBlock, SomarkUsageFilters, } from './types.ts';
 /** Cordis plugin name used by loader diagnostics. */
 export declare const name = "tool-somark";
-/** Services required by the SoMark tool. */
+/** Services required by the SoMark tools. */
 export declare const inject: string[];
 /** Plugin config: credential, endpoint, polling, upload cap, and output caps. */
 export interface Config {
@@ -44,11 +45,19 @@ export interface Config {
     markdownCapChars?: number;
     /** Inclusive cap on the stringified JSON characters returned in one result. */
     jsonCapChars?: number;
+    /** Epoch seconds when the plugin page saved `apiKey`; compared with the time of a project sign-in. */
+    apiKeySavedAt?: number;
+    /** Site the next project sign-in or sign-out should use. Set by the plugin page. */
+    loginSite?: '' | 'cn' | 'ai';
+    /** Changes when the plugin page asks for a new project sign-in. */
+    loginAttempt?: string;
+    /** Changes when the plugin page asks to sign out of `loginSite`. */
+    logoutAttempt?: string;
 }
 export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     apiKey: z<string, string, "volatile">;
     apiKeyBaseURL: z<string, string, "volatile">;
-    service: z<"" | "somark-cn" | "somark-global" | "oxr-free" | "private", "" | "somark-cn" | "somark-global" | "oxr-free" | "private", "volatile-defined">;
+    service: z<"" | "private" | "somark-cn" | "somark-global" | "oxr-free", "" | "private" | "somark-cn" | "somark-global" | "oxr-free", "volatile-defined">;
     baseURL: z<string, string, "volatile">;
     outputFormats: z<("markdown" | "json")[], ("markdown" | "json")[], "defined">;
     elementFormats: z<Schemastery.ObjectS<NoInfer<{
@@ -84,10 +93,14 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     maxFileBytes: z<number, number, "defined">;
     markdownCapChars: z<number, number, "defined">;
     jsonCapChars: z<number, number, "defined">;
+    apiKeySavedAt: z<number, number, "volatile">;
+    loginSite: z<"" | "cn" | "ai", "" | "cn" | "ai", "volatile-defined">;
+    loginAttempt: z<string, string, "volatile-defined">;
+    logoutAttempt: z<string, string, "volatile-defined">;
 }>>, Schemastery.ObjectT<NoInfer<{
     apiKey: z<string, string, "volatile">;
     apiKeyBaseURL: z<string, string, "volatile">;
-    service: z<"" | "somark-cn" | "somark-global" | "oxr-free" | "private", "" | "somark-cn" | "somark-global" | "oxr-free" | "private", "volatile-defined">;
+    service: z<"" | "private" | "somark-cn" | "somark-global" | "oxr-free", "" | "private" | "somark-cn" | "somark-global" | "oxr-free", "volatile-defined">;
     baseURL: z<string, string, "volatile">;
     outputFormats: z<("markdown" | "json")[], ("markdown" | "json")[], "defined">;
     elementFormats: z<Schemastery.ObjectS<NoInfer<{
@@ -123,13 +136,21 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     maxFileBytes: z<number, number, "defined">;
     markdownCapChars: z<number, number, "defined">;
     jsonCapChars: z<number, number, "defined">;
+    apiKeySavedAt: z<number, number, "volatile">;
+    loginSite: z<"" | "cn" | "ai", "" | "cn" | "ai", "volatile-defined">;
+    loginAttempt: z<string, string, "volatile-defined">;
+    logoutAttempt: z<string, string, "volatile-defined">;
 }>>, "plain">;
 /** Configuration received by Cordis after schema resolution. */
-type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBaseURL'> & {
+type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBaseURL' | 'apiKeySavedAt' | 'loginSite' | 'loginAttempt' | 'logoutAttempt'> & {
     service: Volatile<SomarkService | ''>;
     baseURL: Volatile<string | undefined>;
     apiKey: Volatile<string | undefined>;
     apiKeyBaseURL: Volatile<string | undefined>;
+    apiKeySavedAt: Volatile<number | undefined>;
+    loginSite: Volatile<'' | 'cn' | 'ai'>;
+    loginAttempt: Volatile<string>;
+    logoutAttempt: Volatile<string>;
 };
 /**
  * Pure pending-state presenter: a read-kind card anchored at the document.
@@ -159,9 +180,9 @@ export declare function presentSomarkResult(args: {
     title: string;
 };
 /**
- * Register the `somark_parse` tool. Load-time validation normalizes the
- * deployment element/feature overrides and output formats so a config typo
- * fails the plugin load, never a later parse.
+ * Register the `somark_parse` and `somark_usage` tools. Load-time validation
+ * normalizes the deployment element/feature overrides and output formats so a
+ * config typo fails the plugin load, never a later parse.
  * @param ctx - the plugin context; registrations are effect-scoped.
  * @param config - the validated plugin configuration.
  */

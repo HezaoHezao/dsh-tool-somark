@@ -5,8 +5,8 @@
  * boundary (global `fetch`) is the only thing stubbed.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Context } from '@deepseek-ai/cordis'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Context, Service } from '@deepseek-ai/cordis'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
@@ -22,6 +22,33 @@ import {
 } from '../src/index.ts'
 import type { SomarkElementFormatOverrides } from '../src/index.ts'
 import { executeTool } from './execute-tool.ts'
+import { sessionKey } from '../src/project-login.ts'
+import type { CredentialRecord } from '@deepseek-ai/dsh-credentials'
+
+/** In-memory stand-in for `ctx.credentials`. */
+class MemoryGrants extends Service {
+  static inject = []
+  records = new Map<string, CredentialRecord>()
+
+  constructor(ctx: Context) {
+    super(ctx, 'credentials')
+  }
+
+  async readRecord(key: unknown): Promise<CredentialRecord | undefined> {
+    return this.records.get(String(key))
+  }
+
+  async modifyRecord(key: unknown, mutate: (current: CredentialRecord | undefined) => Promise<CredentialRecord | undefined>): Promise<CredentialRecord | undefined> {
+    const id = String(key)
+    const next = await mutate(this.records.get(id))
+    if (next !== undefined) this.records.set(id, next)
+    return this.records.get(id)
+  }
+
+  async deleteRecord(key: unknown): Promise<void> {
+    this.records.delete(String(key))
+  }
+}
 
 /** An in-memory fake `ctx.fs` provider for the tool under test. */
 class FakeFs extends FileSystem {
@@ -62,6 +89,9 @@ class FakeFs extends FileSystem {
   override async editText(): Promise<never> { throw new Error('unused') }
 }
 
+/** A one-page PDF: the free tier counts pages before upload. */
+const PDF = '%PDF-1.4\n1 0 obj\n<< /Type /Pages /Kids [] /Count 1 >>\nendobj\n%%EOF\n'
+
 /** A Response whose `json()` resolves to the given body. */
 function jsonResponse(body: unknown, ok = true, status = 200): Response {
   return { ok, status, json: async () => body } as unknown as Response
@@ -83,6 +113,7 @@ function happyFetch(): ReturnType<typeof vi.fn> {
 /** Mount the registry, fake fs, and tool plugin; return an executor helper. */
 async function mount(config?: ToolSomark.Config) {
   const ctx = new Context()
+  await ctx.plugin(MemoryGrants)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
@@ -90,11 +121,18 @@ async function mount(config?: ToolSomark.Config) {
   await ctx.plugin(FakeFs)
   const fiber = await ctx.plugin(ToolSomark, config ?? {})
   const call = (name: string, args: unknown) => executeTool(ctx, name, args)
-  return { ctx, fiber, fs: ctx.fs as FakeFs, call }
+  return { ctx, fiber, fs: ctx.fs as FakeFs, call, grants: ctx.get('credentials') as MemoryGrants }
 }
+
+beforeEach(() => {
+  // A shell set up for a SoMark test deployment must not move these requests.
+  vi.stubEnv('SOMARK_API_BASE_URL', '')
+  vi.stubEnv('SOMARK_AUTH_ORIGIN', '')
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
 })
 
 describe('somark_parse registration', () => {
@@ -142,11 +180,47 @@ describe('somark_parse execution', () => {
       apiKeyBaseURL: baseURL,
       pollIntervalMs: 1,
     })
-    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    fs.files.set('/tmp/doc.pdf', PDF)
     expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).isError).toBe(false)
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       `${baseURL}/parse/async`, `${baseURL}/parse/async_check`,
     ])
+    await fiber.dispose()
+  })
+
+  it('sends the project sign-in instead of the API key', async () => {
+    const fetchMock = vi.fn(async (_input: string, init: RequestInit) => {
+      const headers = init.headers as Record<string, string>
+      expect(headers.authorization).toBe('Bearer access-1')
+      expect((init.body as FormData).has('api_key')).toBe(false)
+      return _input.endsWith('/parse/async')
+        ? jsonResponse({ data: { task_id: 't-1' } })
+        : jsonResponse({ data: { status: 'SUCCESS', result: { outputs: { markdown: 'md' } } } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call, grants } = await mount({
+      service: 'somark-cn', apiKey: 'configured-key', apiKeyBaseURL: 'https://somark.cn/api/v1', pollIntervalMs: 1,
+    })
+    grants.records.set(String(sessionKey('cn')), {
+      kind: 'grant',
+      payload: {
+        client_id: 'somark-dsh',
+        site: 'cn',
+        auth_origin: 'https://somark.cn',
+        session_id: 7,
+        account_label: 'user@example.com',
+        project_id: 'prj_1',
+        project_name: '合同解析',
+        base_url: 'https://somark.cn/api/v1',
+        access_token: 'access-1',
+        refresh_token: 'refresh-1',
+        access_expires_at: Date.now() / 1000 + 600,
+        session_expires_at: Date.now() / 1000 + 86400,
+        device_id: 'device-device-device',
+      },
+    })
+    fs.files.set('/tmp/doc.pdf', PDF)
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).isError).toBe(false)
     await fiber.dispose()
   })
 
@@ -157,7 +231,7 @@ describe('somark_parse execution', () => {
     const { fiber, fs, call } = await mount({
       service: 'somark-global', apiKey: 'china-key', apiKeyBaseURL: 'https://somark.cn/api/v1',
     })
-    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    fs.files.set('/tmp/doc.pdf', PDF)
     const result = await call('somark_parse', { path: '/tmp/doc.pdf' })
     expect(result.isError && result.error?.info?.code).toBe('NO_API_KEY')
     expect(fetchMock).not.toHaveBeenCalled()
@@ -175,7 +249,7 @@ describe('somark_parse execution', () => {
       service: 'private', baseURL: 'http://localhost:8081/api/v1',
       apiKey: 'private-key', apiKeyBaseURL: 'http://localhost:8080/api/v1', pollIntervalMs: 1,
     })
-    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    fs.files.set('/tmp/doc.pdf', PDF)
     expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).isError).toBe(false)
     await fiber.dispose()
   })
@@ -184,7 +258,7 @@ describe('somark_parse execution', () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     const { fiber, fs, call } = await mount({ service: 'private' })
-    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    fs.files.set('/tmp/doc.pdf', PDF)
     const result = await call('somark_parse', { path: '/tmp/doc.pdf' })
     expect(result.isError && result.error?.info?.code).toBe('CONFIG_INVALID')
     expect(fetchMock).not.toHaveBeenCalled()
@@ -195,7 +269,7 @@ describe('somark_parse execution', () => {
     const fetchMock = happyFetch()
     vi.stubGlobal('fetch', fetchMock)
     const { fiber, fs, call } = await mount({ apiKey: 'k', baseURL: 'https://somark.test/v1' })
-    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    fs.files.set('/tmp/doc.pdf', PDF)
     const out = await call('somark_parse', { path: '/tmp/doc.pdf' })
     expect(out.isError).toBe(false)
     const text = out.content.map(b => b.type === 'text' ? b.text : '').join('')
@@ -222,7 +296,7 @@ describe('somark_parse execution', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
     const { fiber, fs, call } = await mount({ apiKey: 'k' })
-    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    fs.files.set('/tmp/doc.pdf', PDF)
     const out = await call('somark_parse', { path: '/tmp/doc.pdf', outputFormats: ['markdown'] })
     expect(out.isError).toBe(false)
     await fiber.dispose()
@@ -240,7 +314,7 @@ describe('somark_parse execution', () => {
     vi.stubGlobal('fetch', fetchMock)
     vi.stubEnv('SOMARK_API_KEY', 'env-key')
     const { fiber, fs, call } = await mount()
-    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    fs.files.set('/tmp/doc.pdf', PDF)
     const out = await call('somark_parse', { path: '/tmp/doc.pdf' })
     expect(out.isError).toBe(false)
     await fiber.dispose()
@@ -249,7 +323,7 @@ describe('somark_parse execution', () => {
   it('fails with NO_API_KEY when neither config nor env provides one', async () => {
     vi.stubEnv('SOMARK_API_KEY', '')
     const { fiber, fs, call } = await mount()
-    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    fs.files.set('/tmp/doc.pdf', PDF)
     const out = await call('somark_parse', { path: '/tmp/doc.pdf' })
     expect(out.isError).toBe(true)
     expect(out.error?.info?.code).toBe('NO_API_KEY')
@@ -262,7 +336,7 @@ describe('somark_parse execution', () => {
     delete process.env.SOMARK_API_KEY
     try {
       const { fiber, fs, call } = await mount()
-      fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+      fs.files.set('/tmp/doc.pdf', PDF)
       const out = await call('somark_parse', { path: '/tmp/doc.pdf' })
       expect(out.isError).toBe(true)
       expect(out.error?.info?.code).toBe('NO_API_KEY')
@@ -310,7 +384,7 @@ describe('somark_parse execution', () => {
 
   it('passes through a non-size filesystem read failure', async () => {
     const { fiber, fs, call } = await mount({ apiKey: 'k' })
-    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    fs.files.set('/tmp/doc.pdf', PDF)
     fs.readError = new Error('backend exploded')
     const out = await call('somark_parse', { path: '/tmp/doc.pdf' })
     expect(out.isError).toBe(true)
@@ -328,9 +402,9 @@ describe('somark_parse execution', () => {
   })
 
   it('surfaces a rejected submission as SUBMIT_FAILED', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({}, false, 500)))
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({}, false, 400)))
     const { fiber, fs, call } = await mount({ apiKey: 'k' })
-    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    fs.files.set('/tmp/doc.pdf', PDF)
     const out = await call('somark_parse', { path: '/tmp/doc.pdf' })
     expect(out.isError).toBe(true)
     expect(out.error?.info?.code).toBe('SUBMIT_FAILED')
@@ -343,7 +417,7 @@ describe('somark_parse execution', () => {
       return jsonResponse({ data: { status: 'FAILED', reason: 'corrupt' } })
     }))
     const { fiber, fs, call } = await mount({ apiKey: 'k' })
-    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    fs.files.set('/tmp/doc.pdf', PDF)
     const out = await call('somark_parse', { path: '/tmp/doc.pdf' })
     expect(out.isError).toBe(true)
     expect(out.error?.info?.code).toBe('TASK_FAILED')
@@ -356,7 +430,7 @@ describe('somark_parse execution', () => {
       return jsonResponse({ data: { status: 'PENDING' } })
     }))
     const { fiber, fs, call } = await mount({ apiKey: 'k', maxPollAttempts: 2, pollIntervalMs: 1 })
-    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    fs.files.set('/tmp/doc.pdf', PDF)
     const out = await call('somark_parse', { path: '/tmp/doc.pdf' })
     expect(out.isError).toBe(true)
     expect(out.error?.info?.code).toBe('POLL_TIMEOUT')
@@ -369,13 +443,194 @@ describe('somark_parse execution', () => {
       return jsonResponse({ data: { status: 'SUCCESS', result: { outputs: { markdown: 'long markdown body', json: { metadata: { page_count: 1, token_count: 2 } } } } } })
     }))
     const { fiber, fs, call } = await mount({ apiKey: 'k', markdownCapChars: 5, jsonCapChars: 4 })
-    fs.files.set('/tmp/doc.pdf', 'pdf bytes')
+    fs.files.set('/tmp/doc.pdf', PDF)
     const out = await call('somark_parse', { path: '/tmp/doc.pdf' })
     expect(out.isError).toBe(false)
     const text = out.content.map(b => b.type === 'text' ? b.text : '').join('')
     expect(text).toContain('long ')
     expect(text).toContain('[Markdown truncated at the configured output cap; the parse itself is complete.]')
     expect(text).toContain('[JSON omitted: larger than the configured output cap.]')
+    await fiber.dispose()
+  })
+})
+
+describe('somark_parse tiers', () => {
+  it.each([
+    ['a type it does not take', '/tmp/doc.docx', 'docx bytes', 'UNSUPPORTED_EXTENSION', /does not take \.docx/],
+    ['a PDF over 20 pages', '/tmp/doc.pdf', PDF.replace('/Count 1', '/Count 21'), 'FILE_TOO_LARGE', /this PDF has 21/],
+    ['a file over 10 MB', '/tmp/scan.png', 'x'.repeat(10 * 1024 * 1024 + 1), 'FILE_TOO_LARGE', /this one is 10\.00 MB/],
+  ])('refuses %s on the free tier before upload', async (_label, path, content, code, message) => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call } = await mount({ service: 'oxr-free' })
+    fs.files.set(path, content)
+    const out = await call('somark_parse', { path })
+    expect(out.isError && out.error?.info?.code).toBe(code)
+    expect(out.content.map(b => b.type === 'text' ? b.text : '').join('')).toMatch(message)
+    expect(fetchMock).not.toHaveBeenCalled()
+    await fiber.dispose()
+  })
+
+  it('treats an official address entered as a private deployment as the official API', async () => {
+    vi.stubEnv('SOMARK_API_KEY', 'env-key')
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call } = await mount({ service: 'private', baseURL: 'https://somark.cn/api/v1' })
+    fs.files.set('/tmp/doc.pdf', PDF)
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).error?.info?.code).toBe('NO_API_KEY')
+    await fiber.dispose()
+
+    const plain = await mount({ service: 'private', baseURL: 'http://somark.cn/api/v1', apiKey: 'k' })
+    plain.fs.files.set('/tmp/doc.pdf', PDF)
+    expect((await plain.call('somark_parse', { path: '/tmp/doc.pdf' })).error?.info?.code).toBe('CONFIG_INVALID')
+    expect(fetchMock).not.toHaveBeenCalled()
+    await plain.fiber.dispose()
+  })
+
+  it('still needs a key for an address saved without a service, as in 0.1.2', async () => {
+    vi.stubEnv('SOMARK_API_KEY', '')
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call } = await mount({ baseURL: 'http://localhost:8080/api/v1' })
+    fs.files.set('/tmp/doc.pdf', PDF)
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).error?.info?.code).toBe('NO_API_KEY')
+    expect(fetchMock).not.toHaveBeenCalled()
+    await fiber.dispose()
+  })
+})
+
+describe('test deployment', () => {
+  const TEST_API = 'https://somark-test.example/api/v1'
+  const TEST_ORIGIN = 'https://somark-test.example'
+
+  /** A fetch stub that records the address and key of every request. */
+  function recordingFetch(): ReturnType<typeof vi.fn> {
+    return vi.fn(async (input: string, init: RequestInit) => {
+      void init
+      return input.endsWith('/parse/async')
+        ? jsonResponse({ data: { task_id: 't-1' } })
+        : jsonResponse({ data: { status: 'SUCCESS', result: { outputs: { markdown: 'md' } } } })
+    })
+  }
+  const keysOf = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls
+    .map(([, init]) => (init as RequestInit).body as FormData | URLSearchParams)
+    .map(body => body.get('api_key'))
+
+  it('takes the official API’s place when both variables name its origin, with the environment key', async () => {
+    vi.stubEnv('SOMARK_API_BASE_URL', `${TEST_API}/`)
+    vi.stubEnv('SOMARK_AUTH_ORIGIN', TEST_ORIGIN)
+    vi.stubEnv('SOMARK_API_KEY', 'test-key')
+    const fetchMock = recordingFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call } = await mount({
+      service: 'somark-cn', apiKey: 'saved-key', apiKeyBaseURL: 'https://somark.cn/api/v1', pollIntervalMs: 1,
+    })
+    fs.files.set('/tmp/doc.pdf', PDF)
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).isError).toBe(false)
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`${TEST_API}/parse/async`, `${TEST_API}/parse/async_check`])
+    expect(keysOf(fetchMock)).toEqual(['test-key', 'test-key'])
+    await fiber.dispose()
+  })
+
+  it('never sends a key saved without its address to the test deployment', async () => {
+    vi.stubEnv('SOMARK_API_BASE_URL', TEST_API)
+    vi.stubEnv('SOMARK_AUTH_ORIGIN', TEST_ORIGIN)
+    vi.stubEnv('SOMARK_API_KEY', '')
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call } = await mount({ apiKey: 'saved-key' })
+    fs.files.set('/tmp/doc.pdf', PDF)
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).error?.info?.code).toBe('NO_API_KEY')
+    expect(fetchMock).not.toHaveBeenCalled()
+    await fiber.dispose()
+  })
+
+  it.each([
+    ['only the API address is set', TEST_API, ''],
+    ['the two origins differ', TEST_API, 'https://other.example'],
+    ['the free tier is chosen', TEST_API, TEST_ORIGIN],
+  ])('changes nothing when %s', async (label, api, origin) => {
+    vi.stubEnv('SOMARK_API_BASE_URL', api)
+    vi.stubEnv('SOMARK_AUTH_ORIGIN', origin)
+    const fetchMock = recordingFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const free = label === 'the free tier is chosen'
+    const { fiber, fs, call } = await mount({
+      service: free ? 'oxr-free' : 'somark-cn', apiKey: 'saved-key', apiKeyBaseURL: 'https://somark.cn/api/v1', pollIntervalMs: 1,
+    })
+    fs.files.set('/tmp/doc.pdf', PDF)
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).isError).toBe(false)
+    expect(fetchMock.mock.calls[0]![0]).toBe(free ? 'https://free-oxr.somark.cn/api/v1/parse/async' : 'https://somark.cn/api/v1/parse/async')
+    await fiber.dispose()
+  })
+
+  it('refuses a test deployment reached over plain http', async () => {
+    vi.stubEnv('SOMARK_API_BASE_URL', 'http://somark-test.example/api/v1')
+    vi.stubEnv('SOMARK_AUTH_ORIGIN', 'http://somark-test.example')
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call } = await mount({ apiKey: 'k' })
+    fs.files.set('/tmp/doc.pdf', PDF)
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).error?.info?.code).toBe('CONFIG_INVALID')
+    expect(fetchMock).not.toHaveBeenCalled()
+    await fiber.dispose()
+  })
+})
+
+describe('somark_usage', () => {
+  const answer = {
+    code: 0,
+    data: {
+      remaining_paid_pages: 1200,
+      remaining_free_pages_today: 30,
+      remaining_free_pages_this_month: 400,
+      usage: { range: { start_date: '2026-01-01', end_date: null }, total_pages: 12, projects: [] },
+    },
+  }
+
+  it('registers the tool with optional filters', async () => {
+    const { ctx, fiber } = await mount()
+    const schema = ctx.tools.schemas().find(s => s.name === 'somark_usage')
+    expect(schema).toBeDefined()
+    const parameters = schema!.parameters as { properties: Record<string, unknown>; required?: string[] }
+    expect(Object.keys(parameters.properties)).toEqual(['projectId', 'startDate', 'endDate'])
+    expect(parameters.required ?? []).toEqual([])
+    await fiber.dispose()
+  })
+
+  it('reports the remaining pages and sends the filters with the key', async () => {
+    const fetchMock = vi.fn(async (input: string, init: RequestInit) => {
+      expect(input).toBe('https://somark.cn/api/v1/usage')
+      const body = init.body as URLSearchParams
+      expect(body.get('api_key')).toBe('k')
+      expect(body.get('project_id')).toBe('p-1')
+      expect(body.get('start_date')).toBe('2026-01-01')
+      expect(body.has('end_date')).toBe(false)
+      return jsonResponse(answer)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, call } = await mount({ apiKey: 'k' })
+    const out = await call('somark_usage', { projectId: 'p-1', startDate: '2026-01-01' })
+    expect(out.isError).toBe(false)
+    const text = out.content.map(b => b.type === 'text' ? b.text : '').join('')
+    expect(text).toContain('Paid pages remaining: 1,200')
+    expect(text).toContain('Dashboard: https://somark.cn/workbench')
+    expect(text).toContain('Pages used from 2026-01-01 to today: 12')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await fiber.dispose()
+  })
+
+  it.each([
+    ['on the free tier', { service: 'oxr-free' }, {}, 'USAGE_UNAVAILABLE'],
+    ['for a deployment without a key', { service: 'private', baseURL: 'http://localhost:8080/api/v1' }, {}, 'NO_API_KEY'],
+    ['for a date that does not exist', { apiKey: 'k' }, { endDate: '2026-02-30' }, 'INVALID_ARGUMENT'],
+  ] as const)('sends nothing %s', async (_label, config, args, code) => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, call } = await mount(config as ToolSomark.Config)
+    const out = await call('somark_usage', args)
+    expect(out.isError && out.error?.info?.code).toBe(code)
+    expect(fetchMock).not.toHaveBeenCalled()
     await fiber.dispose()
   })
 })
