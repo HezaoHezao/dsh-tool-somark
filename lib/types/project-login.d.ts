@@ -44,13 +44,27 @@ export interface GrantStore {
 }
 export declare function sessionKey(site: ProjectSite): CredentialKey;
 /**
+ * Why a sign-in did not complete or ended, for the plugin page to explain in the user's language:
+ * `refused` the service turned the request down (an application it does not know, say), `unreachable`
+ * it could not be reached, `denied` the user refused in the browser, `expired` the approval page timed
+ * out, `cancelled` the attempt was withdrawn here, `unsupported` the site has no project sign-in,
+ * `config` the sign-in address is set wrong, `ended` the server ended a saved sign-in.
+ */
+export type SignInFailure = 'refused' | 'unreachable' | 'denied' | 'expired' | 'cancelled' | 'unsupported' | 'config' | 'ended' | 'other';
+/**
  * `terminal`: the session cannot be used until the user signs in again (or, for a disabled
  * application, until the server enables it). Not terminal: the sign-in service could not be reached,
  * and the session is kept.
  */
 export declare class ProjectLoginError extends Error {
     readonly terminal: boolean;
-    constructor(message: string, terminal?: boolean);
+    readonly reason: SignInFailure;
+    readonly detail?: string | undefined;
+    /**
+     * @param reason - why, for the plugin page.
+     * @param detail - the sign-in service's own explanation of a refusal, e.g. `HTTP 400: 客户端不可用`.
+     */
+    constructor(message: string, terminal?: boolean, reason?: SignInFailure, detail?: string | undefined);
 }
 interface JsonReply {
     status: number;
