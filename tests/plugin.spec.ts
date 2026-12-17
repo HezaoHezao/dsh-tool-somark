@@ -853,3 +853,216 @@ describe('project sign-in in the plugin', () => {
     await fiber.dispose()
   })
 })
+
+/** In-memory stand-in for `ctx.settings`: keeps the plugin's writes of its page-facing config. */
+class MemorySettings extends Service {
+  static inject = []
+  writes: { ns: string; path: readonly string[]; value: unknown }[] = []
+
+  constructor(ctx: Context) {
+    super(ctx, 'settings')
+  }
+
+  async mutate(ns: string, ops: readonly { op: string; path: readonly string[]; value?: unknown }[]): Promise<void> {
+    for (const op of ops) this.writes.push({ ns, path: op.path, value: op.value })
+  }
+
+  /** The sign-in statuses the page was shown for a site, oldest first. */
+  statuses(site: 'cn' | 'ai'): Record<string, unknown>[] {
+    return this.writes
+      .filter(write => write.path[0] === 'signInStatus' && write.path[1] === site)
+      .map(write => write.value as Record<string, unknown>)
+  }
+}
+
+type Flow = { key: unknown; run: (session: Record<string, unknown>) => Promise<void> }
+
+/** In-memory stand-in for `ctx.authorization`: one attempt per key, withdrawn by `cancel`. */
+class MemoryAuthorization extends Service {
+  static inject = []
+  flows = new Map<string, Flow>()
+  running = new Map<string, AbortController>()
+
+  constructor(ctx: Context) {
+    super(ctx, 'authorization')
+  }
+
+  registerFlow(flow: Flow): () => void {
+    this.flows.set(String(flow.key), flow)
+    return () => this.flows.delete(String(flow.key))
+  }
+
+  async begin(request: { key: unknown; interaction: { notify: (notice: unknown) => void; prompt: () => Promise<string> } }): Promise<{ status: string }> {
+    const id = String(request.key)
+    if (this.running.has(id)) throw Object.assign(new Error('busy'), { code: 'ALREADY_IN_FLIGHT' })
+    const controller = new AbortController()
+    this.running.set(id, controller)
+    const grants = this.ctx.get('credentials') as MemoryGrants
+    const withdrawn = new Promise<{ status: string }>((resolve) => {
+      controller.signal.addEventListener('abort', () => resolve({ status: 'cancelled' }))
+    })
+    const run = this.flows.get(id)!.run({
+      method: 'browser',
+      signal: controller.signal,
+      notify: request.interaction.notify,
+      prompt: request.interaction.prompt,
+      commit: async (record: CredentialRecord) => {
+        if (controller.signal.aborted) throw new Error('withdrawn')
+        await grants.modifyRecord(id, async () => record)
+      },
+    }).then(() => ({ status: 'authorized' }))
+    try {
+      return await Promise.race([run, withdrawn])
+    } finally {
+      this.running.delete(id)
+    }
+  }
+
+  cancel(key: unknown): void {
+    this.running.get(String(key))?.abort()
+  }
+}
+
+const WRITE_VOLATILE = Symbol.for('cosmokit.volatile.write')
+
+/** What DSH does when the plugin page writes volatile config: update the values, then tell the plugin. */
+function pageWrites(ctx: Context, fiber: unknown, values: Record<string, unknown>): void {
+  const config = (fiber as { effectiveConfig: Record<string, Record<symbol, (value: unknown) => void>> }).effectiveConfig
+  for (const [field, value] of Object.entries(values)) config[field]![WRITE_VOLATILE]!(value)
+  ;(ctx.emit as unknown as (name: string, paths: string[][]) => void)('loader/volatile-update', Object.keys(values).map(field => [field]))
+}
+
+/** The sign-in service: an approval page, then `token` answers until the user approves. */
+function signInService(token: () => Response) {
+  return vi.fn(async (input: string) => {
+    if (input.endsWith('/integration_auth/requests')) {
+      return authResponse({
+        code: 0,
+        data: {
+          request_id: 'req', verification_uri: 'https://somark.cn/authorize?request_id=req', verification_code: 'ABCD-EFGH',
+          device_code: 'device-secret', expires_in: 600, interval: 1,
+        },
+      })
+    }
+    if (input.endsWith('/integration_auth/token')) return token()
+    throw new Error(`unexpected ${input}`)
+  })
+}
+
+const approved = () => authResponse({
+  code: 0,
+  data: {
+    status: 'approved', access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 900,
+    session_expires_at: '2099-01-01T00:00:00Z', session_id: 7, account_label: 'user@example.com',
+    project: { id: 'prj_1', name: '合同解析' }, base_url: 'https://somark.cn/api/v1',
+  },
+})
+
+describe('sign-in status on the plugin page', () => {
+  async function mountWithPage(config: ToolSomark.Config = { service: 'somark-cn' }, before?: (grants: MemoryGrants) => void) {
+    const mounted = await mount(config, async (ctx) => {
+      await ctx.plugin(MemorySettings)
+      await ctx.plugin(MemoryAuthorization)
+      before?.(ctx.get('credentials') as MemoryGrants)
+    })
+    return {
+      ...mounted,
+      settings: mounted.ctx.get('settings') as MemorySettings,
+      authorization: mounted.ctx.get('authorization') as MemoryAuthorization,
+    }
+  }
+
+  it('shows the approval page while waiting, then the project once signed in', async () => {
+    vi.stubGlobal('fetch', signInService(approved))
+    const { ctx, fiber, settings, grants } = await mountWithPage()
+    pageWrites(ctx, fiber, { loginSite: 'cn', loginAttempt: '1' })
+    await vi.waitFor(() => expect(settings.statuses('cn').at(-1)?.state).toBe('signed-in'))
+    const [pending, signedIn] = settings.statuses('cn')
+    expect(pending).toMatchObject({ state: 'pending', url: 'https://somark.cn/authorize?request_id=req', code: 'ABCD-EFGH' })
+    expect(signedIn).toMatchObject({ state: 'signed-in', project: '合同解析' })
+    expect(signedIn!.signedInAt).toBeGreaterThan(0)
+    expect(JSON.stringify(settings.writes)).not.toMatch(/access-1|refresh-1|device-secret/)
+    expect(settings.writes.every(write => write.ns === 'tool-somark')).toBe(true)
+    expect(openBrowser).toHaveBeenCalledWith('https://somark.cn/authorize?request_id=req')
+    expect(grants.records.has(String(sessionKey('cn')))).toBe(true)
+    vi.mocked(openBrowser).mockClear()
+    await fiber.dispose()
+  })
+
+  it('shows a refused request in the sign-in service’s own words', async () => {
+    const fetchMock = vi.fn(async () => authResponse({ code: 400, message: '客户端不可用', data: '' }, 400))
+    vi.stubGlobal('fetch', fetchMock)
+    const { ctx, fiber, settings } = await mountWithPage()
+    pageWrites(ctx, fiber, { loginSite: 'cn', loginAttempt: '1' })
+    await vi.waitFor(() => expect(settings.statuses('cn').at(-1)?.state).toBe('failed'))
+    expect(settings.statuses('cn').at(-1)).toMatchObject({ reason: 'refused', detail: 'HTTP 400: 客户端不可用' })
+    expect(openBrowser).not.toHaveBeenCalled()
+    await fiber.dispose()
+  })
+
+  it('withdraws a waiting sign-in when the page cancels it, and shows the site as before', async () => {
+    vi.stubGlobal('fetch', signInService(() => authResponse({ code: 0, data: { status: 'pending' } })))
+    const { ctx, fiber, settings, authorization } = await mountWithPage()
+    pageWrites(ctx, fiber, { loginSite: 'cn', loginAttempt: '1' })
+    await vi.waitFor(() => expect(settings.statuses('cn').at(-1)?.state).toBe('pending'))
+    pageWrites(ctx, fiber, { cancelAttempt: '2' })
+    await vi.waitFor(() => expect(settings.statuses('cn').at(-1)?.state).toBe('signed-out'))
+    expect(authorization.running.size).toBe(0)
+    vi.mocked(openBrowser).mockClear()
+    await fiber.dispose()
+  })
+
+  it('replaces a waiting sign-in when the page asks again', async () => {
+    vi.stubGlobal('fetch', signInService(() => authResponse({ code: 0, data: { status: 'pending' } })))
+    const { ctx, fiber, settings } = await mountWithPage()
+    pageWrites(ctx, fiber, { loginSite: 'cn', loginAttempt: '1' })
+    await vi.waitFor(() => expect(settings.statuses('cn')).toHaveLength(1))
+    pageWrites(ctx, fiber, { loginAttempt: '2' })
+    await vi.waitFor(() => expect(settings.statuses('cn')).toHaveLength(2))
+    // The first attempt, withdrawn, does not show the site as signed out in between.
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(settings.statuses('cn').map(status => status.state)).toEqual(['pending', 'pending'])
+    vi.mocked(openBrowser).mockClear()
+    pageWrites(ctx, fiber, { cancelAttempt: '3' })
+    await fiber.dispose()
+  })
+
+  it('signs out when the page asks', async () => {
+    const { ctx, fiber, settings, grants } = await mountWithPage(undefined, grants => {
+      grants.records.set(String(sessionKey('cn')), sessionGrant())
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => authResponse({ code: 0, data: {} })))
+    pageWrites(ctx, fiber, { loginSite: 'cn', logoutAttempt: '1' })
+    await vi.waitFor(() => expect(settings.statuses('cn').at(-1)?.state).toBe('signed-out'))
+    expect(grants.records.has(String(sessionKey('cn')))).toBe(false)
+    await fiber.dispose()
+  })
+
+  it('shows a saved sign-in once running, and drops a wait that did not survive a restart', async () => {
+    const { fiber, settings } = await mountWithPage({
+      service: 'somark-cn',
+      signInStatus: {
+        cn: { state: 'pending', updated: 1, url: 'https://somark.cn/authorize?request_id=old', code: 'OLD', expiresAt: Date.now() + 600_000 },
+        ai: { state: 'pending', updated: 1, url: 'https://somark.ai/authorize?request_id=old', code: 'OLD', expiresAt: Date.now() + 600_000 },
+      },
+    }, grants => grants.records.set(String(sessionKey('cn')), sessionGrant()))
+    await vi.waitFor(() => expect(settings.statuses('ai')).toHaveLength(1))
+    expect(settings.statuses('cn')).toEqual([expect.objectContaining({ state: 'signed-in', project: '合同解析' })])
+    expect(settings.statuses('ai')).toEqual([expect.objectContaining({ state: 'signed-out' })])
+    await fiber.dispose()
+  })
+
+  it('shows a sign-in the server ended as signed out, and why', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      if (input.endsWith('/integration_auth/refresh')) return authResponse({ code: 401, data: { reason: 'session_revoked' } }, 401)
+      throw new Error(`unexpected ${input}`)
+    }))
+    const { fiber, fs, call, settings, grants } = await mountWithPage({ service: 'somark-cn', pollIntervalMs: 1 })
+    grants.records.set(String(sessionKey('cn')), sessionGrant({ access_expires_at: Date.now() / 1000 + 10 }))
+    fs.files.set('/tmp/doc.pdf', PDF)
+    const result = await call('somark_parse', { path: '/tmp/doc.pdf' })
+    expect(result.isError && result.error?.info?.code).toBe('SIGN_IN_ENDED')
+    expect(settings.statuses('cn').at(-1)).toMatchObject({ state: 'signed-out', reason: 'ended' })
+    await fiber.dispose()
+  })
+})

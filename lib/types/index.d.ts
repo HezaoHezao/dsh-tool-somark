@@ -10,6 +10,7 @@
  */
 import type { Context, Volatile } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
+import { type ProjectSite, type SignInFailure } from './project-login.ts';
 import { type SomarkService } from './services.ts';
 import type { SomarkElementFormatOverrides, SomarkFeatureConfigOverrides, SomarkOutputFormat } from './types.ts';
 export { DEFAULT_ELEMENT_FORMATS, DEFAULT_FEATURE_CONFIG, DEFAULT_JSON_CAP_CHARS, DEFAULT_MARKDOWN_CAP_CHARS, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_POLL_ATTEMPTS, DEFAULT_MAX_RETRIES, DEFAULT_OUTPUT_FORMATS, DEFAULT_POLL_INTERVAL_MS, DEFAULT_RETRY_BASE_MS, OXR_DOCUMENT_EXTENSIONS, OXR_LIMITS, OXR_MAX_BYTES, OXR_MAX_PAGES, POLL_MAX_TRANSIENT_FAILURES, SOMARK_CHECK_PATH, SOMARK_DEFAULT_BASE_URL, SOMARK_PARSE_PATH, SOMARK_USAGE_PATH, SUPPORTED_DOCUMENT_EXTENSIONS, SUPPORTED_ELEMENT_FORMAT_VALUES, SomarkError, capParseOutputs, documentExtension, extractParseOutputs, fetchUsage, formatParseResult, formatUsage, isSupportedDocumentExtension, normalizeElementFormats, normalizeFeatureConfig, normalizeOutputFormats, oxrRefusal, oxrSizeRefusal, oxrTypeRefusal, parseUsage, pdfPageCount, pollParseTask, submitParseTask, taskStatus, usageFilters, } from './client.ts';
@@ -53,6 +54,31 @@ export interface Config {
     loginAttempt?: string;
     /** Changes when the plugin page asks to sign out of `loginSite`. */
     logoutAttempt?: string;
+    /** Changes when the plugin page withdraws the sign-in of `loginSite` still waiting for the browser. */
+    cancelAttempt?: string;
+    /** What the plugin page shows for each site's sign-in. Written by the plugin, never by hand. */
+    signInStatus?: Partial<Record<ProjectSite, SignInStatus>>;
+}
+/**
+ * A site's sign-in as the plugin page shows it. The page cannot call the plugin or read DSH's
+ * credential store, so the plugin writes this into its own config. It holds no secret: the approval
+ * page and its code are what the user is shown anyway, and they expire within minutes.
+ */
+export interface SignInStatus {
+    state: 'pending' | 'signed-in' | 'failed' | 'signed-out';
+    /** Epoch milliseconds of this report. A report the page asked for always carries a new one. */
+    updated: number;
+    /** `pending`: the approval page, the code it shows, and when it expires (epoch milliseconds). */
+    url?: string;
+    code?: string;
+    expiresAt?: number;
+    /** `signed-in`: the project, and the sign-in's epoch seconds, compared with `apiKeySavedAt`. */
+    project?: string;
+    signedInAt?: number;
+    /** `failed`, or `signed-out` because the server ended the sign-in. */
+    reason?: SignInFailure | 'busy';
+    /** The sign-in service's own words, when it refused. */
+    detail?: string;
 }
 export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     apiKey: z<string, string, "volatile">;
@@ -97,6 +123,94 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     loginSite: z<"" | "cn" | "ai", "" | "cn" | "ai", "volatile-defined">;
     loginAttempt: z<string, string, "volatile-defined">;
     logoutAttempt: z<string, string, "volatile-defined">;
+    cancelAttempt: z<string, string, "volatile-defined">;
+    signInStatus: z<NoInfer<Schemastery.ObjectS<NoInfer<{
+        cn: z<Schemastery.ObjectS<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, Schemastery.ObjectT<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, "plain">;
+        ai: z<Schemastery.ObjectS<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, Schemastery.ObjectT<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, "plain">;
+    }>>>, NoInfer<Schemastery.ObjectT<NoInfer<{
+        cn: z<Schemastery.ObjectS<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, Schemastery.ObjectT<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, "plain">;
+        ai: z<Schemastery.ObjectS<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, Schemastery.ObjectT<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, "plain">;
+    }>>>, "volatile">;
 }>>, Schemastery.ObjectT<NoInfer<{
     apiKey: z<string, string, "volatile">;
     apiKeyBaseURL: z<string, string, "volatile">;
@@ -140,9 +254,97 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     loginSite: z<"" | "cn" | "ai", "" | "cn" | "ai", "volatile-defined">;
     loginAttempt: z<string, string, "volatile-defined">;
     logoutAttempt: z<string, string, "volatile-defined">;
+    cancelAttempt: z<string, string, "volatile-defined">;
+    signInStatus: z<NoInfer<Schemastery.ObjectS<NoInfer<{
+        cn: z<Schemastery.ObjectS<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, Schemastery.ObjectT<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, "plain">;
+        ai: z<Schemastery.ObjectS<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, Schemastery.ObjectT<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, "plain">;
+    }>>>, NoInfer<Schemastery.ObjectT<NoInfer<{
+        cn: z<Schemastery.ObjectS<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, Schemastery.ObjectT<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, "plain">;
+        ai: z<Schemastery.ObjectS<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, Schemastery.ObjectT<NoInfer<{
+            state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
+            updated: z<number, number, "plain">;
+            url: z<string, string, "plain">;
+            code: z<string, string, "plain">;
+            expiresAt: z<number, number, "plain">;
+            project: z<string, string, "plain">;
+            signedInAt: z<number, number, "plain">;
+            reason: z<string, string, "plain">;
+            detail: z<string, string, "plain">;
+        }>>, "plain">;
+    }>>>, "volatile">;
 }>>, "plain">;
 /** Configuration received by Cordis after schema resolution. */
-type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBaseURL' | 'apiKeySavedAt' | 'loginSite' | 'loginAttempt' | 'logoutAttempt'> & {
+type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBaseURL' | 'apiKeySavedAt' | 'loginSite' | 'loginAttempt' | 'logoutAttempt' | 'cancelAttempt' | 'signInStatus'> & {
     service: Volatile<SomarkService | ''>;
     baseURL: Volatile<string | undefined>;
     apiKey: Volatile<string | undefined>;
@@ -151,6 +353,8 @@ type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBase
     loginSite: Volatile<'' | 'cn' | 'ai'>;
     loginAttempt: Volatile<string>;
     logoutAttempt: Volatile<string>;
+    cancelAttempt: Volatile<string>;
+    signInStatus: Volatile<Partial<Record<ProjectSite, SignInStatus>> | undefined>;
 };
 /**
  * Pure pending-state presenter: a read-kind card anchored at the document.

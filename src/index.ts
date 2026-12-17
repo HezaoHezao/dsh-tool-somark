@@ -60,6 +60,7 @@ import {
   type PendingLogin,
   type ProjectSession,
   type ProjectSite,
+  type SignInFailure,
 } from './project-login.ts'
 import {
   OXR_BASE_URL,
@@ -189,7 +190,45 @@ export interface Config {
   loginAttempt?: string
   /** Changes when the plugin page asks to sign out of `loginSite`. */
   logoutAttempt?: string
+  /** Changes when the plugin page withdraws the sign-in of `loginSite` still waiting for the browser. */
+  cancelAttempt?: string
+  /** What the plugin page shows for each site's sign-in. Written by the plugin, never by hand. */
+  signInStatus?: Partial<Record<ProjectSite, SignInStatus>>
 }
+
+/**
+ * A site's sign-in as the plugin page shows it. The page cannot call the plugin or read DSH's
+ * credential store, so the plugin writes this into its own config. It holds no secret: the approval
+ * page and its code are what the user is shown anyway, and they expire within minutes.
+ */
+export interface SignInStatus {
+  state: 'pending' | 'signed-in' | 'failed' | 'signed-out'
+  /** Epoch milliseconds of this report. A report the page asked for always carries a new one. */
+  updated: number
+  /** `pending`: the approval page, the code it shows, and when it expires (epoch milliseconds). */
+  url?: string
+  code?: string
+  expiresAt?: number
+  /** `signed-in`: the project, and the sign-in's epoch seconds, compared with `apiKeySavedAt`. */
+  project?: string
+  signedInAt?: number
+  /** `failed`, or `signed-out` because the server ended the sign-in. */
+  reason?: SignInFailure | 'busy'
+  /** The sign-in service's own words, when it refused. */
+  detail?: string
+}
+
+const SignInStatusSchema = z.object({
+  state: z.union(['pending', 'signed-in', 'failed', 'signed-out'] as const),
+  updated: z.number(),
+  url: z.string(),
+  code: z.string(),
+  expiresAt: z.number(),
+  project: z.string(),
+  signedInAt: z.number(),
+  reason: z.string(),
+  detail: z.string(),
+})
 
 export const Config = z.object({
   apiKey: z.string().role('secret').volatile(),
@@ -221,10 +260,12 @@ export const Config = z.object({
   loginSite: z.union(['', 'cn', 'ai'] as const).default('').volatile(),
   loginAttempt: z.string().default('').volatile(),
   logoutAttempt: z.string().default('').volatile(),
+  cancelAttempt: z.string().default('').volatile(),
+  signInStatus: z.object({ cn: SignInStatusSchema, ai: SignInStatusSchema }).volatile(),
 })
 
 /** Configuration received by Cordis after schema resolution. */
-type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBaseURL' | 'apiKeySavedAt' | 'loginSite' | 'loginAttempt' | 'logoutAttempt'> & {
+type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBaseURL' | 'apiKeySavedAt' | 'loginSite' | 'loginAttempt' | 'logoutAttempt' | 'cancelAttempt' | 'signInStatus'> & {
   service: Volatile<SomarkService | ''>
   baseURL: Volatile<string | undefined>
   apiKey: Volatile<string | undefined>
@@ -233,6 +274,8 @@ type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBase
   loginSite: Volatile<'' | 'cn' | 'ai'>
   loginAttempt: Volatile<string>
   logoutAttempt: Volatile<string>
+  cancelAttempt: Volatile<string>
+  signInStatus: Volatile<Partial<Record<ProjectSite, SignInStatus>> | undefined>
 }
 
 type ResolvedConfig = Required<RuntimeConfig>
@@ -408,21 +451,33 @@ function signInError(error: unknown): unknown {
   return new SomarkError(error.terminal ? 'SIGN_IN_ENDED' : 'REQUEST_FAILED', error.message, { cause: error })
 }
 
-/** The endpoint of the next request and its one credential: the sign-in's access token, the API key, or none. */
-async function connect(ctx: Context, config: ResolvedConfig, signal?: AbortSignal): Promise<Connection & { choice: CredentialChoice }> {
+/**
+ * The endpoint of the next request and its one credential: the sign-in's access token, the API key, or none.
+ * @param monitor - shown the sign-in this request found, and told when the server ended it.
+ */
+async function connect(ctx: Context, config: ResolvedConfig, signal?: AbortSignal, monitor?: SignInMonitor): Promise<Connection & { choice: CredentialChoice }> {
   const choice = await chooseCredential(ctx, config)
+  const { site } = choice
+  if (site !== undefined) monitor?.observe(site, choice.session ?? choice.blocked)
   const { tier, baseURL } = choice.route.endpoint
   const store = grantStore(ctx)
   if (choice.use !== 'session' || choice.session === undefined || store === undefined) {
     const apiKey = choice.use === 'api_key' ? choice.key?.value : undefined
     return { choice, endpoint: { tier, baseURL, ...apiKey !== undefined ? { apiKey } : {} } }
   }
+  const failed = async (error: unknown): Promise<unknown> => {
+    // A sign-in the server ended is gone from the store: the page then shows it signed out, and why.
+    if (site !== undefined && error instanceof ProjectLoginError && error.terminal) {
+      await monitor?.sync(site, { reason: 'ended' })
+    }
+    return signInError(error)
+  }
   const withSignal = signal !== undefined ? { signal } : {}
   let current: ProjectSession
   try {
     current = await sessionAccessToken(store, choice.session, withSignal)
   } catch (error) {
-    throw signInError(error)
+    throw await failed(error)
   }
   const endpoint: SomarkEndpoint = { tier, baseURL, bearer: current.accessToken }
   return {
@@ -432,7 +487,7 @@ async function connect(ctx: Context, config: ResolvedConfig, signal?: AbortSigna
       try {
         current = await sessionAccessToken(store, current, { ...withSignal, rejected })
       } catch (error) {
-        throw signInError(error)
+        throw await failed(error)
       }
       // Later requests of this call start with the renewed token.
       endpoint.bearer = current.accessToken
@@ -514,19 +569,163 @@ interface SignInSession {
 /**
  * One sign-in of a site: ask for an approval page, tell the surface which page and code, wait for the
  * user, then commit the session. The surface that started it shows the page; the flow does not open
- * a browser itself.
+ * a browser itself. Every step is also shown on the plugin page, whoever started the attempt.
  */
-async function runSignIn(ctx: Context, site: ProjectSite, session: SignInSession): Promise<void> {
-  const store = grantStore(ctx)
-  if (store === undefined) throw new ProjectLoginError('DSH has no credential store, so this sign-in cannot be saved.')
-  const pending = await startSignIn(ctx, store, site, session.signal)
-  session.notify({
-    message: 'Sign in in the browser and choose a project. Check that the page shows this code.',
-    url: pending.verificationUri,
-    code: pending.verificationCode,
-  })
-  const approved = await waitForProjectApproval(pending, { signal: session.signal })
-  await saveProjectSession(store, approved, { commit: record => session.commit(record) })
+async function runSignIn(ctx: Context, site: ProjectSite, session: SignInSession, monitor?: SignInMonitor): Promise<void> {
+  const attempt = monitor?.next(site)
+  try {
+    const store = grantStore(ctx)
+    if (store === undefined) throw new ProjectLoginError('DSH has no credential store, so this sign-in cannot be saved.')
+    const pending = await startSignIn(ctx, store, site, session.signal)
+    void monitor?.report(site, {
+      state: 'pending',
+      url: pending.verificationUri,
+      code: pending.verificationCode,
+      expiresAt: pending.expiresAt,
+    }, { attempt })
+    session.notify({
+      message: 'Sign in in the browser and choose a project. Check that the page shows this code.',
+      url: pending.verificationUri,
+      code: pending.verificationCode,
+    })
+    const approved = await waitForProjectApproval(pending, { signal: session.signal })
+    await saveProjectSession(store, approved, { commit: record => session.commit(record) })
+    void monitor?.report(site, { state: 'signed-in', ...signedInFields(approved) }, { attempt })
+  } catch (error) {
+    if (monitor !== undefined && attempt !== undefined) await monitor.failed(site, error, attempt, session.signal.aborted)
+    throw error
+  }
+}
+
+/** Why a sign-in failed, in the words the plugin page explains. */
+function failureOf(error: unknown): SignInFailure | 'busy' {
+  if (error instanceof ProjectLoginError) return error.reason
+  if (error instanceof SomarkError && error.code === 'CONFIG_INVALID') return 'config'
+  if ((error as { code?: unknown } | undefined)?.code === 'ALREADY_IN_FLIGHT') return 'busy'
+  return 'other'
+}
+
+function signedInFields(session: ProjectSession): Pick<SignInStatus, 'project' | 'signedInAt'> {
+  return { project: session.projectName, signedInAt: session.configuredAt }
+}
+
+/** The fields that decide what the page shows; `updated` only says when it was reported. */
+const STATUS_FIELDS = ['state', 'url', 'code', 'expiresAt', 'project', 'signedInAt', 'reason', 'detail'] as const
+
+function sameStatus(left: SignInStatus | undefined, right: SignInStatus | undefined): boolean {
+  // A site never reported shows as signed out.
+  const a: Partial<SignInStatus> = left ?? { state: 'signed-out' }
+  const b: Partial<SignInStatus> = right ?? { state: 'signed-out' }
+  return STATUS_FIELDS.every(field => (a[field] ?? undefined) === (b[field] ?? undefined))
+}
+
+/** The slice of DSH's `ctx.settings` this plugin uses: writing its own page-facing config. */
+interface SettingsSeam {
+  mutate(ns: string, ops: readonly { op: 'set'; path: readonly string[]; value: unknown }[]): Promise<void>
+}
+
+function settingsSeam(ctx: Context): SettingsSeam | undefined {
+  const found = ctx.get('settings', false) as Partial<SettingsSeam> | undefined
+  return found && typeof found.mutate === 'function' ? found as SettingsSeam : undefined
+}
+
+/** The profile entry this plugin runs as; its settings form has the same name. */
+function entryIdOf(ctx: Context): string {
+  const id = (ctx.fiber as unknown as { entry?: { options?: { id?: unknown } } }).entry?.options?.id
+  return typeof id === 'string' && id ? id : name
+}
+
+/**
+ * Tells the plugin page about each site's sign-in. The page cannot call the plugin and DSH offers no
+ * surface for flows yet, so the plugin writes what the page shows into its own volatile config field
+ * `signInStatus`, through DSH's settings service; the page sees every write. Writes run one at a
+ * time. Each attempt has a number, and a report from an attempt that a newer one replaced is dropped.
+ */
+class SignInMonitor {
+  private readonly attempts: Record<ProjectSite, number> = { cn: 0, ai: 0 }
+  private readonly written: Partial<Record<ProjectSite, SignInStatus>> = {}
+  private readonly reported = new WeakSet<object>()
+  private writes: Promise<void> = Promise.resolve()
+  private closed = false
+
+  constructor(private readonly ctx: Context, private readonly config: ResolvedConfig) {}
+
+  /** Start a new attempt for the site; reports of the older ones are dropped from now on. */
+  next(site: ProjectSite): number {
+    return ++this.attempts[site]
+  }
+
+  /** What the page shows for the site now; undefined for a site never reported (schemastery fills it in as `{}`). */
+  shown(site: ProjectSite): SignInStatus | undefined {
+    const status = this.written[site] ?? this.config.signInStatus.get()?.[site]
+    return status?.state ? status as SignInStatus : undefined
+  }
+
+  /**
+   * Show a status on the page.
+   * @param options.attempt - the attempt reporting; nothing is written once a newer attempt started.
+   * @param options.onlyIfChanged - skip the write when the page would show the same thing.
+   * @returns once the write is done; a failed write is logged, never thrown.
+   */
+  report(site: ProjectSite, status: Omit<SignInStatus, 'updated'>, options: { attempt?: number | undefined; onlyIfChanged?: boolean } = {}): Promise<void> {
+    if (this.closed || (options.attempt !== undefined && options.attempt !== this.attempts[site])) return this.writes
+    const next = Object.fromEntries(Object.entries({ ...status, updated: Date.now() })
+      .filter(([, value]) => value !== undefined && value !== '')) as unknown as SignInStatus
+    if (options.onlyIfChanged && sameStatus(this.shown(site), next)) return this.writes
+    this.written[site] = next
+    const settings = settingsSeam(this.ctx)
+    if (settings === undefined) return this.writes
+    const ns = entryIdOf(this.ctx)
+    this.writes = this.writes
+      .then(() => this.closed ? undefined : settings.mutate(ns, [{ op: 'set', path: ['signInStatus', site], value: next }]))
+      .catch((error: unknown) => {
+        this.ctx.logger('tool-somark').warn('Could not show the sign-in status on the plugin page: %s', error instanceof Error ? error.message : String(error))
+      })
+    return this.writes
+  }
+
+  /** Show what the credential store holds for the site: signed in, or signed out (and why). */
+  async sync(site: ProjectSite, options: { reason?: SignInFailure; force?: boolean } = {}): Promise<void> {
+    const store = grantStore(this.ctx)
+    if (store === undefined) return
+    const session = await readProjectSession(store, site)
+    await this.report(site, session
+      ? { state: 'signed-in', ...signedInFields(session) }
+      : { state: 'signed-out', ...options.reason !== undefined ? { reason: options.reason } : {} }, { onlyIfChanged: !options.force })
+  }
+
+  /** A request found this saved sign-in of the site, or none: correct the page when it shows otherwise. */
+  observe(site: ProjectSite, saved: ProjectSession | undefined): void {
+    const shown = this.shown(site)
+    if (shown?.state === 'pending' && (shown.expiresAt ?? 0) > Date.now()) return
+    if (shown?.state === 'failed' && Boolean(shown.signedInAt) === Boolean(saved)) return
+    if (shown?.state === 'signed-out' && saved === undefined) return
+    void this.report(site, saved ? { state: 'signed-in', ...signedInFields(saved) } : { state: 'signed-out' }, { onlyIfChanged: true })
+  }
+
+  /**
+   * Show how an attempt ended without a sign-in. A withdrawn attempt shows the site as it is; a
+   * failed one shows why, and the sign-in still saved, if any.
+   */
+  async failed(site: ProjectSite, error: unknown, attempt: number, withdrawn: boolean): Promise<void> {
+    if (error !== null && typeof error === 'object') this.reported.add(error)
+    if (attempt !== this.attempts[site]) return
+    const reason = failureOf(error)
+    if (withdrawn || reason === 'cancelled') return this.sync(site, { force: true })
+    const store = grantStore(this.ctx)
+    const saved = store === undefined ? undefined : await readProjectSession(store, site).catch(() => undefined)
+    const detail = error instanceof ProjectLoginError ? error.detail : undefined
+    await this.report(site, { state: 'failed', reason, detail, ...saved ? signedInFields(saved) : {} }, { attempt })
+  }
+
+  /** Whether `failed` already showed this error. */
+  showed(error: unknown): boolean {
+    return error !== null && typeof error === 'object' && this.reported.has(error)
+  }
+
+  close(): void {
+    this.closed = true
+  }
 }
 
 /** The slice of DSH's `ctx.authorization` this plugin uses. */
@@ -556,12 +755,13 @@ function authorizationSeam(ctx: Context): AuthorizationSeam | undefined {
 }
 
 /**
- * Offer the sign-in to DSH's sign-in list through `ctx.authorization`, and start or end it when the
- * plugin page asks. The page asks through two volatile config fields, as it cannot call the plugin; its
- * sign-in still runs as an attempt of the registered flow, so DSH allows one attempt per site at a time.
- * The page cannot show a notice, so the browser opens on the approval page instead.
+ * Offer the sign-in to DSH's sign-in list through `ctx.authorization`, and start, withdraw or end it
+ * when the plugin page asks. The page asks through volatile config fields, as it cannot call the
+ * plugin; its sign-in still runs as an attempt of the registered flow, so DSH allows one attempt per
+ * site at a time. The page cannot show a notice, so the browser opens on the approval page, and the
+ * page reads the attempt's progress from `signInStatus`.
  */
-function watchProjectLogin(ctx: Context, config: ResolvedConfig): void {
+function watchProjectLogin(ctx: Context, config: ResolvedConfig, monitor: SignInMonitor): void {
   const authorization = authorizationSeam(ctx)
   if (authorization !== undefined) {
     for (const site of ['cn', 'ai'] as const) {
@@ -569,7 +769,7 @@ function watchProjectLogin(ctx: Context, config: ResolvedConfig): void {
         key: sessionKey(site),
         label: site === 'cn' ? 'SoMark（国内站）' : 'SoMark (Global)',
         methods: [{ id: 'browser', label: 'Sign in and choose a project' }],
-        run: session => runSignIn(ctx, site, session),
+        run: session => runSignIn(ctx, site, session, monitor),
       }))
     }
   }
@@ -577,48 +777,78 @@ function watchProjectLogin(ctx: Context, config: ResolvedConfig): void {
   const notify = (notice: { url?: string }): void => {
     if (notice.url) void openInBrowser(ctx, notice.url)
   }
-  // Only without DSH's authorization seam: the attempts this plugin runs itself.
-  const attempts = new Map<ProjectSite, AbortController>()
-  const signIn = async (site: ProjectSite): Promise<void> => {
-    if (authorization !== undefined) {
-      await authorization.begin({
-        key: sessionKey(site),
-        interaction: {
-          notify,
-          prompt: async () => {
-            throw new Error('The SoMark plugin page cannot answer a sign-in question.')
-          },
-        },
-      })
-      return
-    }
-    const store = grantStore(ctx)
-    if (store === undefined) throw new ProjectLoginError('DSH has no credential store, so this sign-in cannot be saved.')
-    attempts.get(site)?.abort()
-    const controller = new AbortController()
-    attempts.set(site, controller)
-    await runSignIn(ctx, site, {
-      signal: controller.signal,
+  const begin = (site: ProjectSite): Promise<unknown> => authorization!.begin({
+    key: sessionKey(site),
+    interaction: {
       notify,
-      commit: async (record) => {
-        await store.modifyRecord(sessionKey(site), async () => record)
+      prompt: async () => {
+        throw new Error('The SoMark plugin page cannot answer a sign-in question.')
       },
-    })
+    },
+  })
+  // The attempts the page started; without DSH's authorization seam, also how to withdraw them.
+  const started = new Map<ProjectSite, Promise<unknown>>()
+  const controllers = new Map<ProjectSite, AbortController>()
+  const withdraw = async (site: ProjectSite): Promise<void> => {
+    if (authorization !== undefined) authorization.cancel(sessionKey(site))
+    else controllers.get(site)?.abort()
+    await started.get(site)?.catch(() => undefined)
+  }
+  const signIn = async (site: ProjectSite): Promise<void> => {
+    // A new request from the page replaces an attempt still waiting for the browser, whoever started it.
+    monitor.next(site)
+    await withdraw(site)
+    let attempt: Promise<unknown>
+    if (authorization !== undefined) {
+      attempt = begin(site).catch(async (error: unknown) => {
+        // DSH releases a withdrawn attempt's key as it settles; ask once more if it had not yet.
+        if ((error as { code?: unknown } | undefined)?.code !== 'ALREADY_IN_FLIGHT') throw error
+        await new Promise(resolve => setTimeout(resolve, 100))
+        return begin(site)
+      })
+    } else {
+      const controller = new AbortController()
+      controllers.set(site, controller)
+      attempt = runSignIn(ctx, site, {
+        signal: controller.signal,
+        notify,
+        commit: async (record) => {
+          const store = grantStore(ctx)
+          if (store === undefined) throw new ProjectLoginError('DSH has no credential store, so this sign-in cannot be saved.')
+          await store.modifyRecord(sessionKey(site), async () => record)
+        },
+      }, monitor)
+    }
+    started.set(site, attempt)
+    await attempt
+  }
+  const cancel = async (site: ProjectSite): Promise<void> => {
+    monitor.next(site)
+    await withdraw(site)
+    await monitor.sync(site, { force: true })
   }
   const signOut = async (site: ProjectSite): Promise<void> => {
-    if (authorization !== undefined) authorization.cancel(sessionKey(site))
-    else attempts.get(site)?.abort()
+    monitor.next(site)
+    await withdraw(site)
     const store = grantStore(ctx)
     if (store !== undefined) await signOutProject(store, site)
+    await monitor.report(site, { state: 'signed-out' })
   }
   ctx.effect(() => () => {
-    for (const controller of attempts.values()) controller.abort()
+    monitor.close()
+    for (const controller of controllers.values()) controller.abort()
   })
 
   const warn = (error: unknown): void => {
     ctx.logger('tool-somark').warn('%s', error instanceof Error ? error.message : String(error))
   }
+  // The sign-in itself shows how it failed; what DSH refused before it ran is shown here.
+  const signInFailed = (site: ProjectSite) => (error: unknown): void => {
+    warn(error)
+    if (!monitor.showed(error)) void monitor.report(site, { state: 'failed', reason: failureOf(error) })
+  }
   let lastLogin = config.loginAttempt.get() ?? ''
+  let lastCancel = config.cancelAttempt.get() ?? ''
   let lastLogout = config.logoutAttempt.get() ?? ''
   // Declared by the profile loader, which is not a dependency of this plugin.
   const onVolatile = ctx.on as (name: 'loader/volatile-update', listener: () => void) => void
@@ -627,7 +857,12 @@ function watchProjectLogin(ctx: Context, config: ResolvedConfig): void {
     const login = config.loginAttempt.get() ?? ''
     if (login && login !== lastLogin) {
       lastLogin = login
-      void signIn(site).catch(warn)
+      void signIn(site).catch(signInFailed(site))
+    }
+    const cancelled = config.cancelAttempt.get() ?? ''
+    if (cancelled && cancelled !== lastCancel) {
+      lastCancel = cancelled
+      void cancel(site).catch(warn)
     }
     const logout = config.logoutAttempt.get() ?? ''
     if (logout && logout !== lastLogout) {
@@ -635,6 +870,14 @@ function watchProjectLogin(ctx: Context, config: ResolvedConfig): void {
       void signOut(site).catch(warn)
     }
   })
+
+  // Once running, show each site as the credential store holds it: an attempt shown as waiting did
+  // not survive a restart, and a sign-in may have ended or been removed in DSH's sign-in list.
+  void ctx.fiber.await()
+    .then(async () => {
+      for (const site of ['cn', 'ai'] as const) await monitor.sync(site)
+    })
+    .catch(warn)
 }
 
 /**
@@ -655,7 +898,8 @@ export function apply(ctx: Context, config: RuntimeConfig): void {
   assertPositiveInteger('maxFileBytes', resolved.maxFileBytes)
   assertPositiveInteger('markdownCapChars', resolved.markdownCapChars)
   assertPositiveInteger('jsonCapChars', resolved.jsonCapChars)
-  watchProjectLogin(ctx, resolved)
+  const monitor = new SignInMonitor(ctx, resolved)
+  watchProjectLogin(ctx, resolved, monitor)
 
   ctx.tools.register(defineTool({
     name: 'somark_parse',
@@ -707,7 +951,7 @@ export function apply(ctx: Context, config: RuntimeConfig): void {
           `Unsupported document extension "${label}"; supported: PDF, images, DOC/DOCX, PPT/PPTX`,
         )
       }
-      const connection = await connect(ctx, resolved, exec.signal)
+      const connection = await connect(ctx, resolved, exec.signal, monitor)
       requireCredential(connection, resolved.service.get() || undefined)
       const { endpoint } = connection
       const free = endpoint.tier === 'oxr'
@@ -796,7 +1040,7 @@ export function apply(ctx: Context, config: RuntimeConfig): void {
     presentResult: () => ({ card: 'generic', title: 'Checked SoMark usage' }),
     async execute(args, exec) {
       const filters = usageFilters({ projectId: args.projectId, startDate: args.startDate, endDate: args.endDate })
-      const connection = await connect(ctx, resolved, exec.signal)
+      const connection = await connect(ctx, resolved, exec.signal, monitor)
       const { endpoint } = connection
       if (endpoint.tier === 'oxr') {
         throw new SomarkError(

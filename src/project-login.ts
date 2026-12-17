@@ -64,12 +64,25 @@ export function sessionKey(site: ProjectSite): CredentialKey {
 }
 
 /**
+ * Why a sign-in did not complete or ended, for the plugin page to explain in the user's language:
+ * `refused` the service turned the request down (an application it does not know, say), `unreachable`
+ * it could not be reached, `denied` the user refused in the browser, `expired` the approval page timed
+ * out, `cancelled` the attempt was withdrawn here, `unsupported` the site has no project sign-in,
+ * `config` the sign-in address is set wrong, `ended` the server ended a saved sign-in.
+ */
+export type SignInFailure = 'refused' | 'unreachable' | 'denied' | 'expired' | 'cancelled' | 'unsupported' | 'config' | 'ended' | 'other'
+
+/**
  * `terminal`: the session cannot be used until the user signs in again (or, for a disabled
  * application, until the server enables it). Not terminal: the sign-in service could not be reached,
  * and the session is kept.
  */
 export class ProjectLoginError extends Error {
-  constructor(message: string, readonly terminal = true) {
+  /**
+   * @param reason - why, for the plugin page.
+   * @param detail - the sign-in service's own explanation of a refusal, e.g. `HTTP 400: 客户端不可用`.
+   */
+  constructor(message: string, readonly terminal = true, readonly reason: SignInFailure = 'other', readonly detail?: string) {
     super(message)
     this.name = 'ProjectLoginError'
   }
@@ -95,6 +108,11 @@ function positiveInt(value: unknown, fallback: number): number | undefined {
   if (value === undefined || value === null || value === 0) return fallback
   const parsed = Number(value)
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
+/** The service's own explanation of a refusal, shortened. */
+function messageOf(payload: Record<string, unknown> | undefined): string {
+  return text(payload?.message).trim().slice(0, 200)
 }
 
 function reasonOf(payload: Record<string, unknown> | undefined): string {
@@ -146,15 +164,15 @@ export function checkedAuthOrigin(value: string): string {
   try {
     url = new URL(value.trim())
   } catch {
-    throw new ProjectLoginError(`SOMARK_AUTH_ORIGIN is not a valid address: ${value}`)
+    throw new ProjectLoginError(`SOMARK_AUTH_ORIGIN is not a valid address: ${value}`, true, 'config')
   }
   const host = url.hostname.toLowerCase()
   const loopback = url.protocol === 'http:' && LOOPBACK.has(host)
   if (url.username || url.password || (url.pathname !== '/' && url.pathname !== '') || url.search || url.hash) {
-    throw new ProjectLoginError('SOMARK_AUTH_ORIGIN must be an origin without a path.')
+    throw new ProjectLoginError('SOMARK_AUTH_ORIGIN must be an origin without a path.', true, 'config')
   }
   if (url.protocol !== 'https:' && !loopback) {
-    throw new ProjectLoginError('SOMARK_AUTH_ORIGIN must use https:// (http:// only on 127.0.0.1 or localhost).')
+    throw new ProjectLoginError('SOMARK_AUTH_ORIGIN must use https:// (http:// only on 127.0.0.1 or localhost).', true, 'config')
   }
   return url.origin
 }
@@ -257,9 +275,17 @@ export async function startProjectAuthorization(input: {
     const { device_id: _dropped, ...withoutDevice } = body
     reply = await post(url, withoutDevice, input.signal)
   }
-  if (reply.status === 0) throw new ProjectLoginError(`Could not reach the SoMark sign-in service at ${input.origin}`, false)
+  if (reply.status === 0) throw new ProjectLoginError(`Could not reach the SoMark sign-in service at ${input.origin}`, false, 'unreachable')
   const created = reply.status === 200 ? dataOf(reply.payload) : undefined
-  if (!created) throw new ProjectLoginError('The SoMark sign-in service returned an unexpected answer.')
+  if (!created) {
+    // The service says why in its own words, e.g. 客户端不可用 when it does not know this client_id.
+    const said = messageOf(reply.payload)
+    if (reply.status !== 200 || said) {
+      const detail = [reply.status !== 200 ? `HTTP ${reply.status}` : '', said].filter(Boolean).join(': ')
+      throw new ProjectLoginError(`The SoMark sign-in service refused the request (${detail}).`, true, 'refused', detail)
+    }
+    throw new ProjectLoginError('The SoMark sign-in service returned an unexpected answer.')
+  }
   const verificationUri = text(created.verification_uri)
   const verificationCode = text(created.verification_code)
   const deviceCode = text(created.device_code)
@@ -289,7 +315,7 @@ function sessionFromApproval(pending: PendingLogin, data: Record<string, unknown
   const refreshToken = text(data.refresh_token)
   const baseUrl = text(data.base_url).replace(/\/+$/, '')
   if (data.api_key && !accessToken) {
-    throw new ProjectLoginError('Project sign-in is not available on this SoMark site yet. Use an API key instead.')
+    throw new ProjectLoginError('Project sign-in is not available on this SoMark site yet. Use an API key instead.', true, 'unsupported')
   }
   const loopback = LOOPBACK.has(new URL(pending.origin).hostname.toLowerCase())
   const approved = 'status' in data ? data.status === 'approved' : loopback
@@ -360,9 +386,9 @@ export async function waitForProjectApproval(pending: PendingLogin, input: {
       continue
     }
     const reason = reasonOf(reply.payload)
-    if (reply.status === 403 || reason === 'access_denied') throw new ProjectLoginError(`Sign-in was cancelled. ${SIGN_IN_AGAIN}`)
-    if (reply.status === 410 || reason === 'expired_token') throw new ProjectLoginError(`Sign-in expired. ${SIGN_IN_AGAIN}`)
-    if (reply.status === 409 || reply.status === 404) throw new ProjectLoginError(`Sign-in is no longer valid. ${SIGN_IN_AGAIN}`)
+    if (reply.status === 403 || reason === 'access_denied') throw new ProjectLoginError(`Sign-in was cancelled. ${SIGN_IN_AGAIN}`, true, 'denied')
+    if (reply.status === 410 || reason === 'expired_token') throw new ProjectLoginError(`Sign-in expired. ${SIGN_IN_AGAIN}`, true, 'expired')
+    if (reply.status === 409 || reply.status === 404) throw new ProjectLoginError(`Sign-in is no longer valid. ${SIGN_IN_AGAIN}`, true, 'expired')
     if (reply.status === 0 || reply.status >= 500) {
       await pause(pending.interval, input.signal)
       continue
@@ -376,9 +402,9 @@ export async function waitForProjectApproval(pending: PendingLogin, input: {
     }
     return sessionFromApproval(pending, data)
   }
-  throw new ProjectLoginError(input.signal?.aborted
-    ? `Sign-in was cancelled. ${SIGN_IN_AGAIN}`
-    : `Sign-in expired. ${SIGN_IN_AGAIN}`)
+  throw input.signal?.aborted
+    ? new ProjectLoginError(`Sign-in was cancelled. ${SIGN_IN_AGAIN}`, true, 'cancelled')
+    : new ProjectLoginError(`Sign-in expired. ${SIGN_IN_AGAIN}`, true, 'expired')
 }
 
 function parseSession(record: CredentialRecord | undefined): ProjectSession | undefined {
@@ -550,7 +576,7 @@ async function refreshSession(store: GrantStore, session: ProjectSession, post: 
       }
       const ended = ENDED_REASONS[reason]
       forget = reply.status === 401 || reply.status === 404 || ended !== undefined
-      failure = new ProjectLoginError(`${ended ?? 'The SoMark sign-in is no longer valid.'} ${SIGN_IN_AGAIN}`)
+      failure = new ProjectLoginError(`${ended ?? 'The SoMark sign-in is no longer valid.'} ${SIGN_IN_AGAIN}`, true, forget ? 'ended' : 'other')
       return undefined
     }
     const data = dataOf(reply.payload)
@@ -566,7 +592,7 @@ async function refreshSession(store: GrantStore, session: ProjectSession, post: 
   if (forget) await store.deleteRecord(key)
   if (failure) throw failure
   const saved = parseSession(renewed)
-  if (!saved) throw new ProjectLoginError(`The SoMark sign-in expired or was revoked. ${SIGN_IN_AGAIN}`)
+  if (!saved) throw new ProjectLoginError(`The SoMark sign-in expired or was revoked. ${SIGN_IN_AGAIN}`, true, 'ended')
   return saved
 }
 
