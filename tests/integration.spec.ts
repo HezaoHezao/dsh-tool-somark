@@ -8,7 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createServer, type Server, type ServerResponse } from 'node:http'
+import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from 'node:http'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,6 +25,8 @@ import { executeTool } from './execute-tool.ts'
 let server: Server
 let base: string
 let uploadBody: Buffer | undefined
+let uploadHeaders: IncomingHttpHeaders | undefined
+let usageRequest: { headers: IncomingHttpHeaders; body: string } | undefined
 let uploadCount: number
 let checkCount: number
 let checkStatus: 'SUCCESS' | 'FAILED' | 'PENDING'
@@ -39,6 +41,8 @@ function sendJson(res: ServerResponse, body: unknown): void {
 
 beforeEach(async () => {
   uploadBody = undefined
+  uploadHeaders = undefined
+  usageRequest = undefined
   uploadCount = 0
   checkCount = 0
   checkStatus = 'SUCCESS'
@@ -50,6 +54,7 @@ beforeEach(async () => {
       if (req.url === '/parse/async') {
         uploadCount += 1
         uploadBody = body
+        uploadHeaders = req.headers
         sendJson(res, { data: { task_id: 't-1' } })
       } else if (req.url === '/parse/async_check') {
         checkCount += 1
@@ -68,6 +73,9 @@ beforeEach(async () => {
         } else {
           sendJson(res, { data: { status: checkStatus, reason: 'boom' } })
         }
+      } else if (req.url === '/usage') {
+        usageRequest = { headers: req.headers, body: body.toString('utf8') }
+        sendJson(res, { code: 0, data: { remaining_paid_pages: 5, remaining_free_pages_today: 1, remaining_free_pages_this_month: 2 } })
       } else {
         res.writeHead(404)
         res.end()
@@ -110,6 +118,7 @@ describe('somark_parse integration over the real stack', () => {
     expect(uploadBody!.includes(Buffer.from('name="file"'))).toBe(true)
     expect(uploadBody!.includes(Buffer.from('hello from somark'))).toBe(true)
     expect(uploadBody!.includes(Buffer.from('sample.pdf'))).toBe(true)
+    expect(uploadHeaders!['idempotency-key']).toMatch(/^[0-9a-f-]{36}$/)
   })
 
   it('surfaces a SoMark task failure through the real stack', async () => {
@@ -123,5 +132,14 @@ describe('somark_parse integration over the real stack', () => {
     const out = await executeTool(ctx, 'somark_parse', { path: join(tmpDir, 'missing.pdf') })
     expect(out.isError).toBe(true)
     expect(out.error?.info?.code).toBe('DOCUMENT_NOT_FOUND')
+  })
+
+  it('queries the usage of a deployment over real fetch', async () => {
+    const out = await executeTool(ctx, 'somark_usage', { startDate: '2026-01-01' })
+    expect(out.isError).toBe(false)
+    expect(out.content.map(b => b.type === 'text' ? b.text : '').join('')).toContain('Paid pages remaining: 5')
+    expect(usageRequest!.headers['content-type']).toBe('application/x-www-form-urlencoded')
+    expect(new URLSearchParams(usageRequest!.body).get('start_date')).toBe('2026-01-01')
+    expect(new URLSearchParams(usageRequest!.body).get('api_key')).toBe('k')
   })
 })

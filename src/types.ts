@@ -131,7 +131,67 @@ export interface SomarkOutputCaps {
   jsonCapChars: number
 }
 
-/** Stable, machine-routable failure codes for the SoMark tool. */
+/**
+ * Where requests go, as in the SoMark CLI: `official` (somark.cn / somark.ai, a credential required),
+ * `oxr` (the free tier: no credential, small files only) or `private` (a self-hosted deployment, its own
+ * key or none). The address decides the tier, whichever service named it.
+ */
+export type SomarkTier = 'official' | 'oxr' | 'private'
+
+/**
+ * Where one request goes and the single credential it carries: the API key (`api_key` form field) or an
+ * access token (`Authorization: Bearer`), never both. The free tier gets neither.
+ */
+export interface SomarkEndpoint {
+  /** The tier the address belongs to. */
+  tier: SomarkTier
+  /** API base; the endpoint paths append. */
+  baseURL: string
+  /** API key, sent as the `api_key` form field. */
+  apiKey?: string
+  /** Access token, sent as `Authorization: Bearer`. Takes the place of the API key. */
+  bearer?: string
+}
+
+/** Pages used in the queried window, in total and per project. */
+export type SomarkUsageBlock = {
+  /** The window the API counted; `null` ends mean open. */
+  range: { start_date: string | null; end_date: string | null }
+  /** Pages of successful parses in the window. */
+  total_pages: number
+  /** The same pages, per project. */
+  projects: { project_id: string | null; project_name: string; total_pages: number }[]
+}
+
+/** The `/usage` answer, in the shape every SoMark connector gives it (the SoMark CLI's `Usage`). */
+export interface SomarkUsage {
+  /** Paid pages left on the whole account. */
+  remaining_paid_pages: number
+  /** Free pages left today on the whole account. */
+  remaining_free_pages_today: number
+  /** Free pages left this month on the whole account. */
+  remaining_free_pages_this_month: number
+  /** Free pages per day, or `null` when the API does not say. */
+  daily_free_limit: number | null
+  /** Free pages per month, or `null` when the API does not say. */
+  monthly_free_limit: number | null
+  /** The workbench page for this account, or `null` when unknown. */
+  dashboard_url: string | null
+  /** Pages used in the window, or `null` when the API sends no usage block. */
+  usage: SomarkUsageBlock | null
+}
+
+/** Filters of a usage query. They narrow the used pages, never the remaining pages. */
+export interface SomarkUsageFilters {
+  /** Only this project's used pages. */
+  project_id?: string
+  /** First day counted, `YYYY-MM-DD`. */
+  start_date?: string
+  /** Last day counted, `YYYY-MM-DD`. */
+  end_date?: string
+}
+
+/** Stable, machine-routable failure codes for the SoMark tools. */
 export type SomarkErrorCode =
   | 'NO_API_KEY'
   | 'DOCUMENT_NOT_FOUND'
@@ -145,3 +205,15 @@ export type SomarkErrorCode =
   | 'ABORTED'
   | 'REQUEST_FAILED'
   | 'INVALID_RESPONSE'
+  /** A status check was refused, or failed too many times in a row. */
+  | 'CHECK_FAILED'
+  /** A usage query was refused or failed. */
+  | 'USAGE_FAILED'
+  /** The free tier (OXR) has no usage query. */
+  | 'USAGE_UNAVAILABLE'
+  /** A tool argument is not valid, such as a date that is not a real YYYY-MM-DD date. */
+  | 'INVALID_ARGUMENT'
+  /** The project sign-in ended (revoked, expired, project gone) and the user has to sign in again. */
+  | 'SIGN_IN_ENDED'
+  /** The SoMark sign-in service could not complete a sign-in step. */
+  | 'SIGN_IN_FAILED'
