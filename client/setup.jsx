@@ -37,6 +37,13 @@ const labels = {
     loginNewer: '账号登录得更晚，当前使用账号。保存新的 API Key 后改用 Key。',
     keyConfigured: '已配置', replaceKey: '更换', keyPlaceholder: '输入所选站点的 API Key', newKey: '输入新的 API Key',
     keyEnvironment: '也可以用环境变量 SOMARK_API_KEY 配置。', optionalKey: 'API Key（选填）',
+    switchTitle: name => `切换到 ${name}？`,
+    switchIntro: name => `当前是 ${name}。切换前会先执行以下操作：`,
+    switchSignOut: '退出当前账号登录（服务器端授权一并撤销）',
+    switchKey: '删除本机保存的 API Key（不会在 SoMark 平台上吊销）',
+    switchThenLogin: '然后打开浏览器，登录新的服务。',
+    switchEnv: '环境变量 SOMARK_API_KEY 不受影响。',
+    switchConfirm: '退出并切换', switchConfirmLogin: '退出并登录',
     invalidURL: '请输入有效的 HTTP 或 HTTPS 接口服务地址。',
     failed: '保存失败，请重试。', unavailable: '当前配置不可编辑。',
     requestFailed: '操作没有完成，请重试。', noAnswer: '没有收到登录结果，请重试。',
@@ -70,6 +77,13 @@ const labels = {
     loginNewer: 'The account was signed in later, so it is in use. Save a new API key to use the key instead.',
     keyConfigured: 'Configured', replaceKey: 'Replace', keyPlaceholder: 'Enter the API key for this site', newKey: 'Enter a new API key',
     keyEnvironment: 'You can also set SOMARK_API_KEY.', optionalKey: 'API key (optional)',
+    switchTitle: name => `Switch to ${name}?`,
+    switchIntro: name => `You are using ${name}. Before switching:`,
+    switchSignOut: 'You are signed out (the authorization is revoked on the server too)',
+    switchKey: 'The API key saved on this machine is removed (it is not revoked on SoMark)',
+    switchThenLogin: 'Then the browser opens to sign in to the new service.',
+    switchEnv: 'The SOMARK_API_KEY environment variable is not affected.',
+    switchConfirm: 'Sign out and switch', switchConfirmLogin: 'Sign out and sign in',
     invalidURL: 'Enter a valid HTTP or HTTPS API address.',
     failed: 'Could not save. Please try again.', unavailable: 'This configuration is read-only.',
     requestFailed: 'That did not go through. Please try again.', noAnswer: 'No sign-in result arrived. Please try again.',
@@ -123,6 +137,8 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
   const [request, setRequest] = useState()
   // The first-run dialog stays open while a sign-in started in it is under way.
   const [engaged, setEngaged] = useState(false)
+  // The service the user picked while the current one is configured, waiting for confirmation.
+  const [switching, setSwitching] = useState()
   const serviceId = useId()
   const urlId = useId()
   const keyId = useId()
@@ -162,6 +178,12 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
   const shownMethod = method ?? inUse ?? 'login'
   const reported = signIn?.updated ?? 0
   const waitingForPlugin = request !== undefined && !request.timedOut
+
+  // What a switch of service has to end: the current service's sign-in and the saved key.
+  const currentSite = currentService === 'somark-global' ? 'ai' : 'cn'
+  const currentSignIn = currentService === 'somark-cn' || currentService === 'somark-global' ? signInOf(current, currentSite) : undefined
+  const currentLogin = currentSignIn?.state === 'signed-in' || currentSignIn?.state === 'pending'
+    || (currentSignIn?.state === 'failed' && currentSignIn.signedInAt > 0)
 
   // Any new report of the plugin answers the request the page sent.
   useEffect(() => {
@@ -215,6 +237,44 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
     const latest = form.getSnapshot()
     const untouched = latest.value?.service === draft.base.service && latest.value?.baseURL === draft.base.baseURL
     return untouched ? latest.revision : draft.revision
+  }
+
+  function selectService(next) {
+    if (next !== currentService && (currentLogin || storedKey)) {
+      setSwitching(next)
+      return
+    }
+    change(next, privateURL)
+  }
+
+  async function confirmSwitch() {
+    const next = switching
+    setSwitching(undefined)
+    if (!canEdit || next === undefined) return
+    const nextSite = next === 'somark-global' ? 'ai' : next === 'somark-cn' ? 'cn' : ''
+    const ops = [
+      { op: 'unset', path: ['apiKey'] },
+      { op: 'unset', path: ['apiKeyBaseURL'] },
+      { op: 'unset', path: ['apiKeySavedAt'] },
+      { op: 'set', path: ['loginSite'], value: nextSite },
+      { op: 'set', path: ['switchAttempt'], value: String(Date.now()) },
+    ]
+    // A private deployment is saved once its address is entered.
+    if (next !== 'private') {
+      ops.push({ op: 'set', path: ['service'], value: next }, { op: 'set', path: ['baseURL'], value: SERVICE_PRESETS[next] })
+    }
+    setStatus('')
+    setMethod(undefined)
+    setRequest(nextSite ? { kind: 'signIn', seen: signInOf(current, nextSite)?.updated ?? 0 } : undefined)
+    try {
+      const success = await form.mutate(ops, snapshot.revision)
+      if (!success) throw new Error('Configuration write rejected')
+      resetDraft()
+      if (next === 'private') change(next, '')
+    } catch {
+      setRequest(undefined)
+      setStatus('failed')
+    }
   }
 
   // The page cannot call the plugin: it asks by writing a fresh value into the action's field.
@@ -404,7 +464,7 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
           id={serviceId}
           value={service}
           disabled={!canEdit}
-          onChange={event => change(event.target.value, privateURL)}
+          onChange={event => selectService(event.target.value)}
           data-modal-autofocus
           style={{ ...fieldSurface, color: 'var(--dsw-alias-label-primary)', minHeight: 33, paddingInline: 8, font: 'inherit', fontSize: 14, width: '100%' }}
         >
@@ -472,6 +532,23 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
             <Button type="submit" variant="primary" disabled={!canSave}>{saving ? copy.saving : copy.save}</Button>
           )}
         </div>
+      )}
+      {switching !== undefined && (
+        <Modal open title={copy.switchTitle(copy[switching])} closeLabel={copy.close} onClose={() => setSwitching(undefined)}>
+          <div style={{ display: 'grid', gap: 8 }}>
+            <span style={bodyText}>{copy.switchIntro(copy[currentService])}</span>
+            {currentLogin && <span style={bodyText}>· {copy.switchSignOut}</span>}
+            {storedKey && <span style={bodyText}>· {copy.switchKey}</span>}
+            {(switching === 'somark-cn' || switching === 'somark-global') && <span style={bodyText}>{copy.switchThenLogin}</span>}
+            <span style={hintText}>{copy.switchEnv}</span>
+            <div style={{ ...actionRow, justifyContent: 'flex-end', marginTop: 8 }}>
+              <Button type="button" variant="ghost" onClick={() => setSwitching(undefined)}>{copy.cancel}</Button>
+              <Button type="button" variant="primary" onClick={confirmSwitch}>
+                {switching === 'somark-cn' || switching === 'somark-global' ? copy.switchConfirmLogin : copy.switchConfirm}
+              </Button>
+            </div>
+          </div>
+        </Modal>
       )}
       <span role="status" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)' }}>
         {status === 'saved' ? copy.saved : ''}
