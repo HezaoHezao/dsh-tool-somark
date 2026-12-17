@@ -25,6 +25,7 @@ import { executeTool } from './execute-tool.ts'
 import { sessionKey } from '../src/project-login.ts'
 import type { CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import openBrowser from 'open'
+import { AsyncLocalStorage } from 'node:async_hooks'
 
 // A sign-in must never open a browser by itself in these tests.
 vi.mock('open', () => ({ default: vi.fn(async () => undefined) }))
@@ -1063,6 +1064,38 @@ describe('sign-in status on the plugin page', () => {
     const result = await call('somark_parse', { path: '/tmp/doc.pdf' })
     expect(result.isError && result.error?.info?.code).toBe('SIGN_IN_ENDED')
     expect(settings.statuses('cn').at(-1)).toMatchObject({ state: 'signed-out', reason: 'ended' })
+    await fiber.dispose()
+  })
+})
+
+describe('sign-in status under DSH’s reload transaction', () => {
+  /** DSH's HMR service: a config write refuses to start from inside a transaction. */
+  class MemoryHmr extends Service {
+    static inject = []
+    executing = new AsyncLocalStorage<boolean>()
+
+    constructor(ctx: Context) {
+      super(ctx, 'hmr')
+    }
+  }
+
+  it('writes the status although the page’s request arrived inside a transaction', async () => {
+    class TransactionalSettings extends MemorySettings {
+      override async mutate(ns: string, ops: readonly { op: string; path: readonly string[]; value?: unknown }[]): Promise<void> {
+        if ((this.ctx.get('hmr') as MemoryHmr).executing.getStore()) throw new Error('HMR transactions cannot be nested')
+        return super.mutate(ns, ops)
+      }
+    }
+    vi.stubGlobal('fetch', signInService(approved))
+    const { ctx, fiber } = await mount({ service: 'somark-cn' }, async (inner) => {
+      await inner.plugin(MemoryHmr)
+      await inner.plugin(TransactionalSettings)
+      await inner.plugin(MemoryAuthorization)
+    })
+    const settings = ctx.get('settings') as MemorySettings
+    ;(ctx.get('hmr') as MemoryHmr).executing.run(true, () => pageWrites(ctx, fiber, { loginSite: 'cn', loginAttempt: '1' }))
+    await vi.waitFor(() => expect(settings.statuses('cn').at(-1)?.state).toBe('signed-in'))
+    expect(settings.statuses('cn').map(status => status.state)).toEqual(['pending', 'signed-in'])
     await fiber.dispose()
   })
 })
