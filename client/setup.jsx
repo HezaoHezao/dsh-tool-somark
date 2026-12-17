@@ -21,6 +21,7 @@ const labels = {
     failed: '保存失败，请重试。', unavailable: '当前配置不可编辑。',
     signIn: '登录并选择项目', signingIn: '正在打开浏览器，请在页面上登录并选择项目。',
     signInFailed: '登录没有发起，请重试。',
+    signOut: '退出登录', signedOut: '已退出登录。', signOutFailed: '退出登录没有完成，请重试。',
     'somark-cn': 'SoMark API 国内站', 'somark-global': 'SoMark API 海外站',
     'oxr-free': 'OXR Free API', private: '私有化部署',
   },
@@ -34,6 +35,7 @@ const labels = {
     failed: 'Could not save. Please try again.', unavailable: 'This configuration is read-only.',
     signIn: 'Sign in and choose a project', signingIn: 'Opening the browser. Sign in there and choose a project.',
     signInFailed: 'Could not start sign-in. Please try again.',
+    signOut: 'Sign out', signedOut: 'Signed out.', signOutFailed: 'Could not sign out. Please try again.',
     'somark-cn': 'SoMark API (China)', 'somark-global': 'SoMark API (Global)',
     'oxr-free': 'OXR Free API', private: 'Private deployment',
   },
@@ -102,17 +104,35 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
     setStatus('')
   }
 
+  // Signing in also saves the selected site: its sign-in is used only while that site is the service.
   async function signIn() {
     if (!canEdit || !official) return
     setStatus('signingIn')
     try {
       const success = await form.mutate([
+        { op: 'set', path: ['service'], value: service },
+        { op: 'set', path: ['baseURL'], value: address },
         { op: 'set', path: ['loginSite'], value: service === 'somark-global' ? 'ai' : 'cn' },
         { op: 'set', path: ['loginAttempt'], value: String(Date.now()) },
       ], draft?.revision ?? snapshot.revision)
       if (!success) throw new Error('Configuration write rejected')
+      resetDraft()
     } catch {
       setStatus('signInFailed')
+    }
+  }
+
+  async function signOut() {
+    if (!canEdit || !official) return
+    try {
+      const success = await form.mutate([
+        { op: 'set', path: ['loginSite'], value: service === 'somark-global' ? 'ai' : 'cn' },
+        { op: 'set', path: ['logoutAttempt'], value: String(Date.now()) },
+      ], draft?.revision ?? snapshot.revision)
+      if (!success) throw new Error('Configuration write rejected')
+      setStatus('signedOut')
+    } catch {
+      setStatus('signOutFailed')
     }
   }
 
@@ -132,6 +152,8 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
       if (nextKey) {
         ops.push({ op: 'set', path: ['apiKey'], value: nextKey })
         ops.push({ op: 'set', path: ['apiKeyBaseURL'], value: address })
+        // Of a key and a sign-in, the one configured later is used.
+        ops.push({ op: 'set', path: ['apiKeySavedAt'], value: Math.floor(Date.now() / 1000) })
       } else if (keyAddress && !current.apiKeyBaseURL) {
         ops.push({ op: 'set', path: ['apiKeyBaseURL'], value: keyAddress })
       }
@@ -209,10 +231,15 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
               )}
               {official && (
                 <>
-                  <Button type="button" variant="ghost" onClick={signIn} disabled={!canEdit || status === 'signingIn'}>
-                    {copy.signIn}
-                  </Button>
-                  {status === 'signingIn' && <span role="status">{copy.signingIn}</span>}
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <Button type="button" variant="ghost" onClick={signIn} disabled={!canEdit || status === 'signingIn'}>
+                      {copy.signIn}
+                    </Button>
+                    <Button type="button" variant="ghost" size="sm" onClick={signOut} disabled={!canEdit}>
+                      {copy.signOut}
+                    </Button>
+                  </div>
+                  {(status === 'signingIn' || status === 'signedOut') && <span role="status">{copy[status]}</span>}
                 </>
               )}
             </>
@@ -221,7 +248,7 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
       )}
       {snapshot.status === 'unavailable' || snapshot.status === 'ready' && !snapshot.writable
         ? <span role="status">{copy.unavailable}</span> : null}
-      {(status === 'failed' || status === 'invalidURL' || status === 'signInFailed') && <span role="alert">{copy[status]}</span>}
+      {(status === 'failed' || status === 'invalidURL' || status === 'signInFailed' || status === 'signOutFailed') && <span role="alert">{copy[status]}</span>}
       {(activation || hasChanges || replacingKey || saving) && (
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', alignItems: 'center' }}>
           <Button type="button" variant="ghost" onClick={activation ? onDismiss : () => {

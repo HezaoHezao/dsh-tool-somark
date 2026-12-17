@@ -24,6 +24,10 @@ import type { SomarkElementFormatOverrides } from '../src/index.ts'
 import { executeTool } from './execute-tool.ts'
 import { sessionKey } from '../src/project-login.ts'
 import type { CredentialRecord } from '@deepseek-ai/dsh-credentials'
+import openBrowser from 'open'
+
+// A sign-in must never open a browser by itself in these tests.
+vi.mock('open', () => ({ default: vi.fn(async () => undefined) }))
 
 /** In-memory stand-in for `ctx.credentials`. */
 class MemoryGrants extends Service {
@@ -111,7 +115,7 @@ function happyFetch(): ReturnType<typeof vi.fn> {
 }
 
 /** Mount the registry, fake fs, and tool plugin; return an executor helper. */
-async function mount(config?: ToolSomark.Config) {
+async function mount(config?: ToolSomark.Config, setup?: (ctx: Context) => Promise<unknown>) {
   const ctx = new Context()
   await ctx.plugin(MemoryGrants)
   await ctx.plugin(SessionProjectionRegistry)
@@ -119,6 +123,7 @@ async function mount(config?: ToolSomark.Config) {
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(FakeFs)
+  await setup?.(ctx)
   const fiber = await ctx.plugin(ToolSomark, config ?? {})
   const call = (name: string, args: unknown) => executeTool(ctx, name, args)
   return { ctx, fiber, fs: ctx.fs as FakeFs, call, grants: ctx.get('credentials') as MemoryGrants }
@@ -647,5 +652,204 @@ describe('somark_parse config validation', () => {
     ['a zero jsonCapChars', { jsonCapChars: 0 }, /jsonCapChars must be a positive integer/],
   ])('rejects %s at load', async (_label, config, message) => {
     await expect(mount(config)).rejects.toThrow(message)
+  })
+})
+
+/** The grant a project sign-in of the China site leaves in the credential store. */
+function sessionGrant(payload: Record<string, unknown> = {}): CredentialRecord {
+  return {
+    kind: 'grant',
+    payload: {
+      client_id: 'somark-dsh',
+      site: 'cn',
+      auth_origin: 'https://somark.cn',
+      session_id: 7,
+      account_label: 'user@example.com',
+      project_id: 'prj_1',
+      project_name: '合同解析',
+      base_url: 'https://somark.cn/api/v1',
+      access_token: 'access-1',
+      refresh_token: 'refresh-1',
+      access_expires_at: Date.now() / 1000 + 600,
+      session_expires_at: Date.now() / 1000 + 86400,
+      device_id: 'device-device-device',
+      configured_at: Date.now() / 1000 - 60,
+      ...payload,
+    },
+  }
+}
+
+/** An answer of the sign-in service, which reads the Retry-After header. */
+function authResponse(body: unknown, status = 200): Response {
+  return { ok: status < 300, status, headers: new Headers(), json: async () => body } as unknown as Response
+}
+
+/** A parse whose submission and check carry the given credential. */
+function parseFetch(expectCredential: (init: RequestInit) => void) {
+  return vi.fn(async (input: string, init: RequestInit) => {
+    if (input.includes('/integration_auth/')) throw new Error(`unexpected sign-in call ${input}`)
+    expectCredential(init)
+    return input.endsWith('/parse/async')
+      ? jsonResponse({ data: { task_id: 't-1' } })
+      : jsonResponse({ data: { status: 'SUCCESS', result: { outputs: { markdown: 'md' } } } })
+  })
+}
+
+const bearerOf = (init: RequestInit): string | undefined => (init.headers as Record<string, string>).authorization
+const keyOf = (init: RequestInit): unknown => (init.body as FormData | URLSearchParams).get('api_key')
+
+describe('project sign-in in the plugin', () => {
+  it('offers no sign-in tools to the model', async () => {
+    const { ctx, fiber } = await mount()
+    expect(ctx.tools.schemas().map(schema => schema.name).sort()).toEqual(['somark_parse', 'somark_usage'])
+    await fiber.dispose()
+  })
+
+  it('uses an API key saved after the sign-in', async () => {
+    const fetchMock = parseFetch((init) => {
+      expect(bearerOf(init)).toBeUndefined()
+      expect(keyOf(init)).toBe('configured-key')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call, grants } = await mount({
+      service: 'somark-cn', apiKey: 'configured-key', apiKeyBaseURL: 'https://somark.cn/api/v1',
+      apiKeySavedAt: Math.floor(Date.now() / 1000), pollIntervalMs: 1,
+    })
+    grants.records.set(String(sessionKey('cn')), sessionGrant({ configured_at: Date.now() / 1000 - 3600 }))
+    fs.files.set('/tmp/doc.pdf', PDF)
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).isError).toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await fiber.dispose()
+  })
+
+  it('uses a sign-in made after the API key was saved', async () => {
+    const fetchMock = parseFetch((init) => {
+      expect(bearerOf(init)).toBe('Bearer access-1')
+      expect(keyOf(init)).toBeNull()
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call, grants } = await mount({
+      service: 'somark-cn', apiKey: 'configured-key', apiKeyBaseURL: 'https://somark.cn/api/v1',
+      apiKeySavedAt: Math.floor(Date.now() / 1000) - 3600, pollIntervalMs: 1,
+    })
+    grants.records.set(String(sessionKey('cn')), sessionGrant())
+    fs.files.set('/tmp/doc.pdf', PDF)
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).isError).toBe(false)
+    await fiber.dispose()
+  })
+
+  it('prefers a sign-in to a key from the environment', async () => {
+    vi.stubEnv('SOMARK_API_KEY', 'env-key')
+    const fetchMock = parseFetch(init => expect(bearerOf(init)).toBe('Bearer access-1'))
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call, grants } = await mount({ service: 'somark-cn', pollIntervalMs: 1 })
+    grants.records.set(String(sessionKey('cn')), sessionGrant())
+    fs.files.set('/tmp/doc.pdf', PDF)
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).isError).toBe(false)
+    await fiber.dispose()
+  })
+
+  it('renews a refused token and sends the document again', async () => {
+    const seen: string[] = []
+    const fetchMock = vi.fn(async (input: string, init: RequestInit) => {
+      if (input === 'https://somark.cn/api/v2/integration_auth/refresh') {
+        expect(JSON.parse(String(init.body))).toEqual({ client_id: 'somark-dsh', refresh_token: 'refresh-1' })
+        return authResponse({ code: 0, data: { access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 900 } })
+      }
+      seen.push(`${input.slice(input.lastIndexOf('/'))} ${bearerOf(init)}`)
+      if (bearerOf(init) === 'Bearer access-1') {
+        return jsonResponse({ code: 401, data: { reason: 'invalid_token' } }, false, 401)
+      }
+      return input.endsWith('/parse/async')
+        ? jsonResponse({ data: { task_id: 't-1' } })
+        : jsonResponse({ data: { status: 'SUCCESS', result: { outputs: { markdown: 'md' } } } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call, grants } = await mount({ service: 'somark-cn', pollIntervalMs: 1 })
+    grants.records.set(String(sessionKey('cn')), sessionGrant())
+    fs.files.set('/tmp/doc.pdf', PDF)
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf' })).isError).toBe(false)
+    expect(seen).toEqual(['/async Bearer access-1', '/async Bearer access-2', '/async_check Bearer access-2'])
+    const saved = grants.records.get(String(sessionKey('cn'))) as { payload: Record<string, unknown> }
+    expect(saved.payload.refresh_token).toBe('refresh-2')
+    await fiber.dispose()
+  })
+
+  it('says why a sign-in ended, and forgets it', async () => {
+    const fetchMock = vi.fn(async (input: string) => {
+      if (input.endsWith('/integration_auth/refresh')) return authResponse({ code: 401, data: { reason: 'session_revoked' } }, 401)
+      throw new Error(`unexpected ${input}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { fiber, fs, call, grants } = await mount({ service: 'somark-cn', pollIntervalMs: 1 })
+    grants.records.set(String(sessionKey('cn')), sessionGrant({ access_expires_at: Date.now() / 1000 + 10 }))
+    fs.files.set('/tmp/doc.pdf', PDF)
+    const result = await call('somark_parse', { path: '/tmp/doc.pdf' })
+    expect(result.isError && result.error?.info?.code).toBe('SIGN_IN_ENDED')
+    expect(grants.records.has(String(sessionKey('cn')))).toBe(false)
+    await fiber.dispose()
+  })
+
+  it('tells the model to send the user to the plugin page, never to ask for a key', async () => {
+    vi.stubEnv('SOMARK_API_KEY', '')
+    vi.stubGlobal('fetch', vi.fn())
+    const { fiber, fs, call } = await mount({ service: 'somark-cn' })
+    fs.files.set('/tmp/doc.pdf', PDF)
+    const result = await call('somark_parse', { path: '/tmp/doc.pdf' })
+    expect(result.isError && result.error?.info?.code).toBe('NO_API_KEY')
+    const text = JSON.stringify(result)
+    expect(text).toContain('SoMark plugin page')
+    expect(text).toContain('Never ask the user to paste a key')
+    await fiber.dispose()
+  })
+
+  it('registers one sign-in flow per site, which notifies and commits without opening a browser', async () => {
+    const flows: { key: unknown; label: string; run: (session: unknown) => Promise<void> }[] = []
+    class MemoryAuthorization extends Service {
+      static inject = []
+      constructor(ctx: Context) {
+        super(ctx, 'authorization')
+      }
+      registerFlow(flow: typeof flows[number]): () => void {
+        flows.push(flow)
+        return () => flows.splice(flows.indexOf(flow), 1)
+      }
+      async begin(): Promise<{ status: string }> { return { status: 'authorized' } }
+      cancel(): void {}
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      if (input.endsWith('/integration_auth/requests')) {
+        return authResponse({
+          code: 0,
+          data: {
+            request_id: 'req', verification_uri: 'https://somark.cn/authorize?request_id=req', verification_code: 'ABCD-EFGH',
+            device_code: 'device-secret', expires_in: 600, interval: 1,
+          },
+        })
+      }
+      if (input.endsWith('/integration_auth/token')) {
+        return authResponse({
+          code: 0,
+          data: {
+            status: 'approved', access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 900,
+            session_expires_at: '2099-01-01T00:00:00Z', session_id: 7, account_label: 'user@example.com',
+            project: { id: 'prj_1', name: '合同解析' }, base_url: 'https://somark.cn/api/v1',
+          },
+        })
+      }
+      throw new Error(`unexpected ${input}`)
+    }))
+    const { fiber } = await mount({ service: 'somark-cn' }, async ctx => ctx.plugin(MemoryAuthorization))
+    expect(flows.map(flow => [String(flow.key), flow.label])).toEqual([
+      [String(sessionKey('cn')), 'SoMark（国内站）'],
+      [String(sessionKey('ai')), 'SoMark (Global)'],
+    ])
+    const notify = vi.fn()
+    const commit = vi.fn(async () => {})
+    await flows[0]!.run({ method: 'browser', signal: new AbortController().signal, notify, commit, prompt: vi.fn() })
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ url: 'https://somark.cn/authorize?request_id=req', code: 'ABCD-EFGH' }))
+    expect(commit).toHaveBeenCalledWith(expect.objectContaining({ kind: 'grant' }))
+    expect(openBrowser).not.toHaveBeenCalled()
+    await fiber.dispose()
   })
 })

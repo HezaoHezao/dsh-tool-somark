@@ -8,7 +8,6 @@
  * grant. `redirect_uri` and `client_secret` are not part of this flow.
  */
 
-import { createHash } from 'node:crypto'
 import { hostname } from 'node:os'
 import { credentialKey, type CredentialKey, type CredentialRecord } from '@deepseek-ai/dsh-credentials'
 
@@ -19,11 +18,8 @@ export const SOMARK_DSH_DISPLAY_NAME = 'SoMark 文档解析（DSH）'
 /** Credential-record scope: this plugin's Cordis name. */
 export const SESSION_SCOPE = 'tool-somark'
 /** How every message about an ended sign-in tells the user to start a new one. */
-export const SIGN_IN_AGAIN = 'Sign in again: the somark_login tool, or the SoMark plugin page.'
+export const SIGN_IN_AGAIN = 'Sign in again on the SoMark plugin page or in DSH’s sign-in list.'
 
-const DEVICE_KEY = credentialKey(SESSION_SCOPE, 'device')
-/** When an environment API key was first seen, so that it can be compared with a sign-in. */
-const ENV_KEY = credentialKey(SESSION_SCOPE, 'env-key')
 const REFRESH_MARGIN_SECONDS = 60
 const DEFAULT_EXPIRES_IN = 600
 const DEFAULT_INTERVAL = 5
@@ -447,15 +443,17 @@ function grantOf(session: ProjectSession): CredentialRecord {
   }
 }
 
-export async function readDeviceId(store: GrantStore): Promise<string | undefined> {
-  const record = await store.readRecord(DEVICE_KEY)
-  if (record?.kind !== 'grant') return undefined
-  const id = text(recordOf(record.payload)?.device_id)
-  return /^[A-Za-z0-9_-]{16,64}$/.test(id) ? id : undefined
-}
-
-export async function rememberDeviceId(store: GrantStore, deviceId: string): Promise<void> {
-  await store.modifyRecord(DEVICE_KEY, async () => ({ kind: 'grant', payload: { device_id: deviceId } }))
+/**
+ * The device id of this machine for a new sign-in: the one a saved session of either site carries, so
+ * that signing in again replaces that authorization instead of adding one; else a new id. It lives in
+ * the session records only: DSH lists every credential record as an authorization the user holds.
+ */
+export async function deviceIdOf(store: GrantStore): Promise<string> {
+  for (const site of ['cn', 'ai'] as const) {
+    const id = parseSession(await store.readRecord(sessionKey(site)))?.deviceId
+    if (id !== undefined && /^[A-Za-z0-9_-]{16,64}$/.test(id)) return id
+  }
+  return newDeviceId()
 }
 
 /** The saved session of a site while it is within its 30 days, else undefined. */
@@ -605,20 +603,4 @@ export async function accessForAddress(store: GrantStore, site: ProjectSite, bas
     if (error instanceof ProjectLoginError && !error.terminal) throw error
     return undefined
   }
-}
-
-/**
- * When an API key from the environment was first seen, in epoch seconds. A new value counts as
- * configured now. Only a short fingerprint of the key is stored.
- */
-export async function environmentKeySeenAt(store: GrantStore, apiKey: string, now = nowSeconds()): Promise<number> {
-  const fingerprint = createHash('sha256').update(apiKey).digest('hex').slice(0, 16)
-  const record = await store.modifyRecord(ENV_KEY, async (current) => {
-    const payload = current?.kind === 'grant' ? recordOf(current.payload) : undefined
-    const seenAt = Number(payload?.seen_at)
-    if (payload?.fingerprint === fingerprint && Number.isFinite(seenAt)) return undefined
-    return { kind: 'grant', payload: { fingerprint, seen_at: now } }
-  })
-  const seenAt = Number(recordOf(record?.kind === 'grant' ? record.payload : undefined)?.seen_at)
-  return Number.isFinite(seenAt) ? seenAt : now
 }

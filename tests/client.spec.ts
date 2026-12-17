@@ -732,3 +732,83 @@ describe('SomarkError', () => {
     expect(error).toBeInstanceOf(Error)
   })
 })
+
+describe('access token renewal', () => {
+  const rejected = (): Response => jsonResponse({ code: 401, message: 'unauthorized', data: { reason: 'invalid_token' } }, false, 401)
+  const submit = {
+    baseURL: 'https://somark.test/v1',
+    bearer: 'old',
+    file: new Uint8Array([1, 2, 3]),
+    fileName: 'doc.pdf',
+    outputFormats: ['markdown'] as const,
+    elementFormats: DEFAULT_ELEMENT_FORMATS,
+    featureConfig: DEFAULT_FEATURE_CONFIG,
+    retryBaseMs: 1,
+  }
+
+  it('renews a refused token once and resends the submission with the same Idempotency-Key', async () => {
+    const fetchMock = queuedFetch(rejected(), jsonResponse({ data: { task_id: 't-1' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const renewBearer = vi.fn(async () => 'new')
+    await expect(submitParseTask({ ...submit, renewBearer, maxRetries: 0 })).resolves.toBe('t-1')
+    expect(renewBearer).toHaveBeenCalledWith('old')
+    expect(headersOf(fetchMock, 0).authorization).toBe('Bearer old')
+    expect(headersOf(fetchMock, 1).authorization).toBe('Bearer new')
+    expect(headersOf(fetchMock, 1)['idempotency-key']).toBe(headersOf(fetchMock, 0)['idempotency-key'])
+  })
+
+  it('lets a second refusal stand', async () => {
+    const fetchMock = queuedFetch(rejected(), rejected())
+    vi.stubGlobal('fetch', fetchMock)
+    const renewBearer = vi.fn(async () => 'new')
+    await expect(submitParseTask({ ...submit, renewBearer })).rejects.toMatchObject({ code: 'SUBMIT_FAILED' })
+    expect(renewBearer).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not renew without a renewal, nor for an API key', async () => {
+    vi.stubGlobal('fetch', queuedFetch(rejected()))
+    await expect(submitParseTask(submit)).rejects.toMatchObject({ code: 'SUBMIT_FAILED' })
+    const fetchMock = queuedFetch(rejected())
+    vi.stubGlobal('fetch', fetchMock)
+    const renewBearer = vi.fn(async () => 'new')
+    const { bearer: _token, ...withKey } = submit
+    await expect(submitParseTask({ ...withKey, apiKey: 'k', renewBearer })).rejects.toMatchObject({ code: 'SUBMIT_FAILED' })
+    expect(renewBearer).not.toHaveBeenCalled()
+  })
+
+  it('does not renew a refusal for another reason', async () => {
+    vi.stubGlobal('fetch', queuedFetch(jsonResponse({ code: 401, data: { reason: 'session_revoked' } }, false, 401)))
+    const renewBearer = vi.fn(async () => 'new')
+    await expect(submitParseTask({ ...submit, renewBearer })).rejects.toMatchObject({ code: 'SUBMIT_FAILED' })
+    expect(renewBearer).not.toHaveBeenCalled()
+  })
+
+  it('renews during polling without spending a poll', async () => {
+    const fetchMock = queuedFetch(
+      rejected(),
+      jsonResponse({ data: { status: 'SUCCESS', result: { outputs: { markdown: 'md' } } } }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const renewBearer = vi.fn(async () => 'new')
+    await expect(pollParseTask({
+      baseURL: 'https://somark.test/v1', bearer: 'old', renewBearer, taskId: 't-1', maxAttempts: 1, intervalMs: 1,
+    })).resolves.toEqual({ markdown: 'md' })
+    expect(headersOf(fetchMock, 1).authorization).toBe('Bearer new')
+  })
+
+  it('renews a usage query', async () => {
+    const fetchMock = queuedFetch(rejected(), jsonResponse({ code: 0, data: { remaining_paid_pages: 3 } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const renewBearer = vi.fn(async () => 'new')
+    await expect(fetchUsage({ baseURL: 'https://somark.cn/api/v1', bearer: 'old', renewBearer, maxRetries: 0 }))
+      .resolves.toMatchObject({ remaining_paid_pages: 3 })
+    expect(headersOf(fetchMock, 1).authorization).toBe('Bearer new')
+  })
+
+  it('passes on a renewal that fails', async () => {
+    vi.stubGlobal('fetch', queuedFetch(rejected()))
+    const ended = new SomarkError('SIGN_IN_ENDED', 'ended')
+    await expect(submitParseTask({ ...submit, renewBearer: async () => { throw ended } })).rejects.toBe(ended)
+  })
+})

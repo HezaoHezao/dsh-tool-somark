@@ -15,7 +15,7 @@ export declare const SOMARK_DSH_DISPLAY_NAME = "SoMark \u6587\u6863\u89E3\u6790\
 /** Credential-record scope: this plugin's Cordis name. */
 export declare const SESSION_SCOPE = "tool-somark";
 /** How every message about an ended sign-in tells the user to start a new one. */
-export declare const SIGN_IN_AGAIN = "Sign in again: the somark_login tool, or the SoMark plugin page.";
+export declare const SIGN_IN_AGAIN = "Sign in again on the SoMark plugin page or in DSH\u2019s sign-in list.";
 export type ProjectSite = 'cn' | 'ai';
 /** What one approved project sign-in stores. Tokens stay inside the grant. */
 export interface ProjectSession {
@@ -109,8 +109,12 @@ export declare function waitForProjectApproval(pending: PendingLogin, input?: {
 }): Promise<ProjectSession>;
 /** The credential-store record for one project session. */
 export declare function projectSessionRecord(session: ProjectSession): CredentialRecord;
-export declare function readDeviceId(store: GrantStore): Promise<string | undefined>;
-export declare function rememberDeviceId(store: GrantStore, deviceId: string): Promise<void>;
+/**
+ * The device id of this machine for a new sign-in: the one a saved session of either site carries, so
+ * that signing in again replaces that authorization instead of adding one; else a new id. It lives in
+ * the session records only: DSH lists every credential record as an authorization the user holds.
+ */
+export declare function deviceIdOf(store: GrantStore): Promise<string>;
 /** The saved session of a site while it is within its 30 days, else undefined. */
 export declare function readProjectSession(store: GrantStore, site: ProjectSite): Promise<ProjectSession | undefined>;
 /**
@@ -155,9 +159,4 @@ export declare function accessForAddress(store: GrantStore, site: ProjectSite, b
     post?: PostJson;
     signal?: AbortSignal;
 }): Promise<string | undefined>;
-/**
- * When an API key from the environment was first seen, in epoch seconds. A new value counts as
- * configured now. Only a short fingerprint of the key is stored.
- */
-export declare function environmentKeySeenAt(store: GrantStore, apiKey: string, now?: number): Promise<number>;
 export {};
