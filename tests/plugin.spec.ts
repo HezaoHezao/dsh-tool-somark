@@ -7,9 +7,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
+import { SessionDataService } from '@deepseek-ai/dsh-session-data'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { FileSystem, FsError, FsTargetKey, FsVersion } from '@deepseek-ai/dsh-fs'
 import type { FsInfo, FsTarget } from '@deepseek-ai/dsh-fs'
@@ -119,6 +120,7 @@ function happyFetch(): ReturnType<typeof vi.fn> {
 async function mount(config?: ToolSomark.Config, setup?: (ctx: Context) => Promise<unknown>) {
   const ctx = new Context()
   await ctx.plugin(MemoryGrants)
+  await ctx.plugin(SessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
@@ -144,7 +146,7 @@ afterEach(() => {
 describe('somark_parse registration', () => {
   it('registers the tool with a required path and optional outputFormats', async () => {
     const { ctx, fiber } = await mount()
-    const schema = ctx.tools.schemas().find(s => s.name === 'somark_parse')
+    const schema = ctx.tools.getAll().find(s => s.name === 'somark_parse')
     expect(schema).toBeDefined()
     const parameters = schema!.parameters as { properties: Record<string, unknown>; required?: string[] }
     expect(Object.keys(parameters.properties)).toEqual(['path', 'outputFormats'])
@@ -596,7 +598,7 @@ describe('somark_usage', () => {
 
   it('registers the tool with optional filters', async () => {
     const { ctx, fiber } = await mount()
-    const schema = ctx.tools.schemas().find(s => s.name === 'somark_usage')
+    const schema = ctx.tools.getAll().find(s => s.name === 'somark_usage')
     expect(schema).toBeDefined()
     const parameters = schema!.parameters as { properties: Record<string, unknown>; required?: string[] }
     expect(Object.keys(parameters.properties)).toEqual(['projectId', 'startDate', 'endDate'])
@@ -702,7 +704,7 @@ const keyOf = (init: RequestInit): unknown => (init.body as FormData | URLSearch
 describe('project sign-in in the plugin', () => {
   it('offers no sign-in tools to the model', async () => {
     const { ctx, fiber } = await mount()
-    expect(ctx.tools.schemas().map(schema => schema.name).sort()).toEqual(['somark_parse', 'somark_usage'])
+    expect(ctx.tools.getAll().map(schema => schema.name).sort()).toEqual(['somark_parse', 'somark_usage'])
     await fiber.dispose()
   })
 
