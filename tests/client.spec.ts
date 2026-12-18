@@ -526,6 +526,20 @@ describe('fetchUsage', () => {
     })
   })
 
+  it('still reads total_pages from an older server, and prefers the documented names', async () => {
+    const legacy = { code: 0, data: { usage: { total_pages: 9, projects: [{ project_id: null, total_pages: 9 }] } } }
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(legacy)))
+    const old = await fetchUsage({ baseURL: 'https://somark.cn/api/v1', apiKey: 'k', official: true })
+    expect(old.usage).toEqual({
+      range: { start_date: null, end_date: null }, total_pages: 9, projects: [{ project_id: null, project_name: '', total_pages: 9 }],
+    })
+    const both = { code: 0, data: { usage: { consumed_total_pages: 3, total_pages: 99, projects: [{ project_id: 'p', consumed_pages: 0, total_pages: 99 }] } } }
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(both)))
+    const fresh = await fetchUsage({ baseURL: 'https://somark.cn/api/v1', apiKey: 'k', official: true })
+    expect(fresh.usage?.total_pages).toBe(3)
+    expect(fresh.usage?.projects[0]?.total_pages).toBe(0)
+  })
+
   it('declares an empty urlencoded body for a Bearer query without filters', async () => {
     vi.stubGlobal('fetch', vi.fn(async (_input: string, init: RequestInit) => {
       const headers = init.headers as Record<string, string>
