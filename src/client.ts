@@ -541,6 +541,16 @@ function integerOrNull(value: unknown): number | null {
   return null
 }
 
+/** Pages under the documented name (`consumed_*`), else under the name an older server used (`total_pages`). */
+function pages(block: Record<string, unknown>, name: string, legacy: string): number {
+  const value = block[name]
+  return count(value === undefined || value === null ? block[legacy] : value)
+}
+
+/**
+ * The API sends `usage.consumed_total_pages` and `projects[].consumed_pages`; older servers sent
+ * `total_pages`. Both are read, as the SoMark CLI does, and given back as `total_pages`.
+ */
 function usageBlock(raw: unknown): SomarkUsageBlock | null {
   const block = recordOf(raw)
   if (!block) return null
@@ -552,11 +562,11 @@ function usageBlock(raw: unknown): SomarkUsageBlock | null {
     .map(item => ({
       project_id: item.project_id === undefined || item.project_id === null ? null : String(item.project_id),
       project_name: item.project_name === undefined || item.project_name === null ? '' : String(item.project_name),
-      total_pages: count(item.total_pages),
+      total_pages: pages(item, 'consumed_pages', 'total_pages'),
     }))
   return {
     range: { start_date: text(window.start_date), end_date: text(window.end_date) },
-    total_pages: count(block.total_pages),
+    total_pages: pages(block, 'consumed_total_pages', 'total_pages'),
     projects,
   }
 }
