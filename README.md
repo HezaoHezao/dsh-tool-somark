@@ -22,7 +22,7 @@ The package ships compiled JavaScript and needs no installation script approval.
 
 ## Requirements
 
-- DeepSeek Harness `0.3.0-rc.4` with the base bundle (`@deepseek-ai/dsh-base`), which provides `ctx.tools` and `ctx.fs`.
+- DeepSeek Harness `0.2.3-alpha.2` or `0.3.0-rc.4` with the base bundle (`@deepseek-ai/dsh-base`), which provides `ctx.tools` and `ctx.fs`.
 - SoMark API requires an API key. Enter it in the plugin settings or set `SOMARK_API_KEY` in the environment. OXR Free API requires no key.
 
 ## Config
