@@ -1,6 +1,6 @@
 {
   "name": "dsh-tool-somark",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Parse documents into Markdown or structured JSON.",
   "icon": "./icon.png",
   "type": "module",
