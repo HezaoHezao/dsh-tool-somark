@@ -104,7 +104,7 @@ class FakeFs extends FileSystem {
   override async editText(): Promise<never> { throw new Error('unused') }
 }
 
-/** A one-page PDF: the free tier counts pages before upload. */
+/** A one-page PDF: the OXR Free API counts pages before upload. */
 const PDF = '%PDF-1.4\n1 0 obj\n<< /Type /Pages /Kids [] /Count 1 >>\nendobj\n%%EOF\n'
 
 /** A Response whose `json()` resolves to the given body. */
@@ -552,7 +552,7 @@ describe('page rotation and word tracing', () => {
     await fiber.dispose()
   })
 
-  it('says that the free tier ignores the switches', async () => {
+  it('says that the OXR Free API ignores the switches', async () => {
     answer({ pages: [] })
     const { fiber, fs, call } = await mount({ service: 'oxr-free', pollIntervalMs: 1 })
     fs.files.set('/tmp/doc.pdf', PDF)
@@ -566,7 +566,7 @@ describe('somark_parse tiers', () => {
     ['a type it does not take', '/tmp/doc.docx', 'docx bytes', 'UNSUPPORTED_EXTENSION', /does not take \.docx/],
     ['a PDF over 20 pages', '/tmp/doc.pdf', PDF.replace('/Count 1', '/Count 21'), 'FILE_TOO_LARGE', /this PDF has 21/],
     ['a file over 10 MB', '/tmp/scan.png', 'x'.repeat(10 * 1024 * 1024 + 1), 'FILE_TOO_LARGE', /this one is 10\.00 MB/],
-  ])('refuses %s on the free tier before upload', async (_label, path, content, code, message) => {
+  ])('refuses %s for the OXR Free API before upload', async (_label, path, content, code, message) => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     const { fiber, fs, call } = await mount({ service: 'oxr-free' })
@@ -655,13 +655,13 @@ describe('test deployment', () => {
   it.each([
     ['only the API address is set', TEST_API, ''],
     ['the two origins differ', TEST_API, 'https://other.example'],
-    ['the free tier is chosen', TEST_API, TEST_ORIGIN],
+    ['the OXR Free API is chosen', TEST_API, TEST_ORIGIN],
   ])('changes nothing when %s', async (label, api, origin) => {
     vi.stubEnv('SOMARK_API_BASE_URL', api)
     vi.stubEnv('SOMARK_AUTH_ORIGIN', origin)
     const fetchMock = recordingFetch()
     vi.stubGlobal('fetch', fetchMock)
-    const free = label === 'the free tier is chosen'
+    const free = label === 'the OXR Free API is chosen'
     const { fiber, fs, call } = await mount({
       service: free ? 'oxr-free' : 'somark-cn', apiKey: 'saved-key', apiKeyBaseURL: 'https://somark.cn/api/v1', pollIntervalMs: 1,
     })
@@ -728,7 +728,7 @@ describe('somark_usage', () => {
   })
 
   it.each([
-    ['on the free tier', { service: 'oxr-free' }, {}, 'USAGE_UNAVAILABLE'],
+    ['on the OXR Free API', { service: 'oxr-free' }, {}, 'USAGE_UNAVAILABLE'],
     ['for a deployment without a key', { service: 'private', baseURL: 'http://localhost:8080/api/v1' }, {}, 'NO_API_KEY'],
     ['for a date that does not exist', { apiKey: 'k' }, { endDate: '2026-02-30' }, 'INVALID_ARGUMENT'],
   ] as const)('sends nothing %s', async (_label, config, args, code) => {
@@ -944,7 +944,7 @@ describe('project sign-in in the plugin', () => {
     const { fiber } = await mount({ service: 'somark-cn' }, async ctx => ctx.plugin(MemoryAuthorization))
     expect(flows.map(flow => [String(flow.key), flow.label])).toEqual([
       [String(sessionKey('cn')), 'SoMark（国内站）'],
-      [String(sessionKey('ai')), 'SoMark (Global)'],
+      [String(sessionKey('global')), 'SoMark (Global)'],
     ])
     const notify = vi.fn()
     const commit = vi.fn(async () => {})
@@ -970,7 +970,7 @@ class MemorySettings extends Service {
   }
 
   /** The sign-in statuses the page was shown for a site, oldest first. */
-  statuses(site: 'cn' | 'ai'): Record<string, unknown>[] {
+  statuses(site: 'cn' | 'global'): Record<string, unknown>[] {
     return this.writes
       .filter(write => write.path[0] === 'signInStatus' && write.path[1] === site)
       .map(write => write.value as Record<string, unknown>)
@@ -1145,12 +1145,25 @@ describe('sign-in status on the plugin page', () => {
       service: 'somark-cn',
       signInStatus: {
         cn: { state: 'pending', updated: 1, url: 'https://somark.cn/authorize?request_id=old', code: 'OLD', expiresAt: Date.now() + 600_000 },
-        ai: { state: 'pending', updated: 1, url: 'https://somark.ai/authorize?request_id=old', code: 'OLD', expiresAt: Date.now() + 600_000 },
+        global: { state: 'pending', updated: 1, url: 'https://somark.ai/authorize?request_id=old', code: 'OLD', expiresAt: Date.now() + 600_000 },
       },
     }, grants => grants.records.set(String(sessionKey('cn')), sessionGrant()))
-    await vi.waitFor(() => expect(settings.statuses('ai')).toHaveLength(1))
+    await vi.waitFor(() => expect(settings.statuses('global')).toHaveLength(1))
     expect(settings.statuses('cn')).toEqual([expect.objectContaining({ state: 'signed-in', project: '合同解析' })])
-    expect(settings.statuses('ai')).toEqual([expect.objectContaining({ state: 'signed-out' })])
+    expect(settings.statuses('global')).toEqual([expect.objectContaining({ state: 'signed-out' })])
+    await fiber.dispose()
+  })
+
+  it('goes on with the config and the sign-in an earlier version saved for the global site as `ai`', async () => {
+    const grant = sessionGrant()
+    const old = { ...grant, payload: { ...(grant as { payload: Record<string, unknown> }).payload, site: 'ai', base_url: 'https://somark.ai/api/v1', auth_origin: 'https://somark.ai' } }
+    const { fiber, settings } = await mountWithPage({
+      service: 'somark-global',
+      loginSite: 'ai',
+      signInStatus: { ai: { state: 'signed-in', updated: 1, project: '合同解析' } },
+    } as never, grants => grants.records.set('tool-somark/ai', old as never))
+    await vi.waitFor(() => expect(settings.statuses('global')).toHaveLength(1))
+    expect(settings.statuses('global')).toEqual([expect.objectContaining({ state: 'signed-in', project: '合同解析' })])
     await fiber.dispose()
   })
 
@@ -1217,8 +1230,8 @@ describe('switching the parsing service', () => {
     })
     const settings = ctx.get('settings') as MemorySettings
     const grants = ctx.get('credentials') as MemoryGrants
-    pageWrites(ctx, fiber, { loginSite: 'ai', switchAttempt: '1' })
-    await vi.waitFor(() => expect(settings.statuses('ai').at(-1)?.state).toBe('pending'))
+    pageWrites(ctx, fiber, { loginSite: 'global', switchAttempt: '1' })
+    await vi.waitFor(() => expect(settings.statuses('global').at(-1)?.state).toBe('pending'))
     expect(grants.records.has(String(sessionKey('cn')))).toBe(false)
     expect(settings.statuses('cn').at(-1)?.state).toBe('signed-out')
     expect(calls.findIndex(url => url.endsWith('/revoke'))).toBeLessThan(calls.findIndex(url => url.endsWith('/requests')))

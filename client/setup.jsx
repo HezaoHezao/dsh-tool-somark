@@ -28,35 +28,35 @@ const labels = {
     free: '无需登录或 API Key。单个文件不超过 10 MB、20 页，支持 PDF 和图片。',
     connection: '连接方式', connectionLabel: '选择连接 SoMark 的方式',
     viaLogin: '账号登录', viaKey: 'API Key', inUse: '使用中',
-    loginIntro: '在浏览器中登录 SoMark 并选择项目，解析用量计入该项目，无需复制 Key。',
+    loginIntro: '在浏览器中登录 SoMark 并选择项目，解析用量计入该项目，无需复制 API Key。',
     signIn: '登录并选择项目', starting: '正在打开登录页…',
-    waiting: '请在浏览器中登录并选择项目。', code: '确认页面上的验证码是',
-    openPage: '浏览器没有打开？点这里打开登录页', cancelSignIn: '取消登录',
+    waiting: '请在浏览器中登录并选择项目。', code: '请核对页面上的请求码：',
+    openPage: '若浏览器未自动打开，请点击此处打开登录页', cancelSignIn: '取消登录',
     signedIn: '已登录', project: name => `项目「${name}」`, switchProject: '切换项目', signOut: '退出登录',
-    keyNewer: 'API Key 保存得更晚，当前使用 API Key。重新登录后改用账号。',
-    loginNewer: '账号登录得更晚，当前使用账号。保存新的 API Key 后改用 Key。',
+    keyNewer: 'API Key 的配置时间较晚，当前使用 API Key。重新登录后将使用账号登录。',
+    loginNewer: '账号登录的配置时间较晚，当前使用账号登录。保存新的 API Key 后将使用 API Key。',
     keyConfigured: '已配置', replaceKey: '更换', keyPlaceholder: '输入所选站点的 API Key', newKey: '输入新的 API Key',
-    keyEnvironment: '也可以用环境变量 SOMARK_API_KEY 配置。', optionalKey: 'API Key（选填）',
+    keyEnvironment: '也可通过环境变量 SOMARK_API_KEY 配置。', optionalKey: 'API Key（选填）',
     switchTitle: name => `切换到 ${name}？`,
-    switchIntro: name => `当前是 ${name}。切换前会先执行以下操作：`,
-    switchSignOut: '退出当前账号登录（服务器端授权一并撤销）',
-    switchKey: '删除本机保存的 API Key（不会在 SoMark 平台上吊销）',
+    switchIntro: name => `当前服务为 ${name}。切换前将执行以下操作：`,
+    switchSignOut: '退出当前账号登录，并撤销服务端授权',
+    switchKey: '删除本机保存的 API Key（SoMark 平台上的 API Key 不受影响）',
     switchThenLogin: '然后打开浏览器，登录新的服务。',
     switchEnv: '环境变量 SOMARK_API_KEY 不受影响。',
     switchConfirm: '退出并切换', switchConfirmLogin: '退出并登录',
     invalidURL: '请输入有效的 HTTP 或 HTTPS 接口服务地址。',
     failed: '保存失败，请重试。', unavailable: '当前配置不可编辑。',
-    requestFailed: '操作没有完成，请重试。', noAnswer: '没有收到登录结果，请重试。',
+    requestFailed: '操作未完成，请重试。', noAnswer: '未收到登录结果，请重试。',
     why: {
-      refused: 'SoMark 没有接受这次登录请求，该站点可能还没开通 DSH 账号登录。可以先改用 API Key。',
-      unreachable: '连不上 SoMark 登录服务，请检查网络后重试。',
-      denied: '你在浏览器中拒绝了授权。',
+      refused: 'SoMark 未接受本次登录请求，该站点可能尚未开通 DSH 账号登录。请改用 API Key。',
+      unreachable: '无法连接 SoMark 登录服务，请检查网络后重试。',
+      denied: '授权请求已在浏览器中被拒绝。',
       expired: '登录页已过期，请重新登录。',
       unsupported: '该站点暂不支持账号登录，请改用 API Key。',
-      config: '登录地址配置有误，请检查 SOMARK_AUTH_ORIGIN。',
-      busy: '另一个登录还在进行，请先完成或取消它。',
+      config: '登录地址配置无效，请检查 SOMARK_AUTH_ORIGIN。',
+      busy: '已有登录正在进行，请先完成或取消。',
       ended: '登录已失效，请重新登录。',
-      other: '登录没有完成，请重试。',
+      other: '登录未完成，请重试。',
     },
     'somark-cn': 'SoMark API 国内站', 'somark-global': 'SoMark API 海外站',
     'oxr-free': 'OXR Free API', private: '私有化部署',
@@ -71,7 +71,7 @@ const labels = {
     loginIntro: 'Sign in to SoMark in the browser and choose a project. Parsing counts against that project; no key to copy.',
     signIn: 'Sign in and choose a project', starting: 'Opening the sign-in page…',
     waiting: 'Sign in in the browser and choose a project.', code: 'Check that the page shows the code',
-    openPage: 'Browser did not open? Open the sign-in page', cancelSignIn: 'Cancel sign-in',
+    openPage: 'If the browser did not open, open the sign-in page here', cancelSignIn: 'Cancel sign-in',
     signedIn: 'Signed in', project: name => `Project “${name}”`, switchProject: 'Switch project', signOut: 'Sign out',
     keyNewer: 'The API key was saved later, so it is in use. Sign in again to use the account instead.',
     loginNewer: 'The account was signed in later, so it is in use. Save a new API key to use the key instead.',
@@ -86,14 +86,14 @@ const labels = {
     switchConfirm: 'Sign out and switch', switchConfirmLogin: 'Sign out and sign in',
     invalidURL: 'Enter a valid HTTP or HTTPS API address.',
     failed: 'Could not save. Please try again.', unavailable: 'This configuration is read-only.',
-    requestFailed: 'That did not go through. Please try again.', noAnswer: 'No sign-in result arrived. Please try again.',
+    requestFailed: 'The operation did not complete. Please try again.', noAnswer: 'No sign-in result arrived. Please try again.',
     why: {
       refused: 'SoMark did not accept this sign-in request; account sign-in for DSH may not be open on this site yet. Use an API key for now.',
       unreachable: 'Could not reach the SoMark sign-in service. Check the network and try again.',
       denied: 'You declined the authorization in the browser.',
       expired: 'The sign-in page expired. Please sign in again.',
       unsupported: 'This site does not support account sign-in yet. Use an API key.',
-      config: 'The sign-in address is set wrong. Check SOMARK_AUTH_ORIGIN.',
+      config: 'The sign-in address is not valid. Check SOMARK_AUTH_ORIGIN.',
       busy: 'Another sign-in is in progress. Finish or cancel it first.',
       ended: 'The sign-in has ended. Please sign in again.',
       other: 'The sign-in did not complete. Please try again.',
@@ -156,7 +156,7 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
   const address = validAddress(service, baseURL)
   const free = address === SERVICE_PRESETS['oxr-free']
   const official = service === 'somark-cn' || service === 'somark-global'
-  const site = service === 'somark-global' ? 'ai' : 'cn'
+  const site = service === 'somark-global' ? 'global' : 'cn'
   const storedKey = view?.namespaces.find(row => row.ns === entryId)?.secrets?.some(secret =>
     secret.path.length === 1 && secret.path[0] === 'apiKey' && secret.set)
   const keyAddress = storedKey ? current.apiKeyBaseURL || currentAddress : undefined
@@ -180,7 +180,7 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
   const waitingForPlugin = request !== undefined && !request.timedOut
 
   // What a switch of service has to end: the current service's sign-in and the saved key.
-  const currentSite = currentService === 'somark-global' ? 'ai' : 'cn'
+  const currentSite = currentService === 'somark-global' ? 'global' : 'cn'
   const currentSignIn = currentService === 'somark-cn' || currentService === 'somark-global' ? signInOf(current, currentSite) : undefined
   const currentLogin = currentSignIn?.state === 'signed-in' || currentSignIn?.state === 'pending'
     || (currentSignIn?.state === 'failed' && currentSignIn.signedInAt > 0)
@@ -251,7 +251,7 @@ function ServiceSettings({ form, settings, onDismiss, onSaved }) {
     const next = switching
     setSwitching(undefined)
     if (!canEdit || next === undefined) return
-    const nextSite = next === 'somark-global' ? 'ai' : next === 'somark-cn' ? 'cn' : ''
+    const nextSite = next === 'somark-global' ? 'global' : next === 'somark-cn' ? 'cn' : ''
     const ops = [
       { op: 'unset', path: ['apiKey'] },
       { op: 'unset', path: ['apiKeyBaseURL'] },

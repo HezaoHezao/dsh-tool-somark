@@ -16,7 +16,11 @@ export declare const SOMARK_DSH_DISPLAY_NAME = "SoMark \u6587\u6863\u89E3\u6790\
 export declare const SESSION_SCOPE = "tool-somark";
 /** How every message about an ended sign-in tells the user to start a new one. */
 export declare const SIGN_IN_AGAIN = "Sign in again on the SoMark plugin page or in DSH\u2019s sign-in list.";
-export type ProjectSite = 'cn' | 'ai';
+/** The two SoMark sites, by region: cn is somark.cn (mainland China), global is somark.ai (outside mainland China). */
+export type ProjectSite = 'cn' | 'global';
+export declare const PROJECT_SITES: readonly ["cn", "global"];
+/** The site a stored or configured value names, `ai` included; undefined for anything else. */
+export declare function projectSiteOf(value: unknown): ProjectSite | undefined;
 /** What one approved project sign-in stores. Tokens stay inside the grant. */
 export interface ProjectSession {
     clientId: string;

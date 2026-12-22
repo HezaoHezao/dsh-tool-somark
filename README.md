@@ -72,7 +72,7 @@ Two optional switches, both off by default, which the model sets when the user a
 - `enablePageRotate` turns sideways or upside-down pages upright before parsing. Coordinates still refer to the original page.
 - `enableWordTracing` gets the coordinates of every character (`chars`). The JSON is then several times larger, so it is saved as `<document>.somark.json` beside the document, or in the temporary folder when that is not writable, and the result gives its path as `jsonFile`. An existing file is never replaced.
 
-`notes` says when a switch had no effect: the free tier ignores both, and a private deployment must support them itself.
+`notes` says when a switch had no effect: the OXR Free API ignores both, and a private deployment must support them itself.
 
 Failures carry machine-routable codes on the tool result: `NO_API_KEY`, `DOCUMENT_NOT_FOUND`, `DOCUMENT_NOT_A_FILE`, `UNSUPPORTED_EXTENSION`, `FILE_TOO_LARGE`, `CONFIG_INVALID`, `SUBMIT_FAILED`, `TASK_FAILED`, `POLL_TIMEOUT`, `ABORTED`, `REQUEST_FAILED`, `INVALID_RESPONSE`.
 

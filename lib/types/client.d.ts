@@ -1,6 +1,6 @@
 /**
  * SoMark document-parsing API client: multipart task submission, status
- * polling, usage queries, option normalization, free-tier limits, metadata
+ * polling, usage queries, option normalization, OXR Free API limits, metadata
  * extraction, and output capping. Pure against the network — every HTTP call
  * goes through the global `fetch`, which tests stub; nothing here touches
  * `ctx` or the filesystem.
@@ -48,13 +48,13 @@ export declare const DEFAULT_MAX_RETRIES = 2;
 export declare const DEFAULT_RETRY_BASE_MS = 1000;
 /** Failed status checks in a row that polling tolerates before it gives up. */
 export declare const POLL_MAX_TRANSIENT_FAILURES = 5;
-/** The free tier (OXR) takes files up to 10 MB. */
+/** The OXR Free API takes files up to 10 MB. */
 export declare const OXR_MAX_BYTES: number;
-/** The free tier (OXR) takes PDFs up to 20 pages. */
+/** The OXR Free API takes PDFs up to 20 pages. */
 export declare const OXR_MAX_PAGES = 20;
-/** File extensions the free tier (OXR) takes, lowercased. */
+/** File extensions the OXR Free API takes, lowercased. */
 export declare const OXR_DOCUMENT_EXTENSIONS: ReadonlySet<string>;
-/** The free tier's limits, as every SoMark connector words them. */
+/** The OXR Free API's limits, as every SoMark connector words them. */
 export declare const OXR_LIMITS = "up to 10 MB and 20 pages per file; PDF, PNG, JPG, JPEG, BMP, TIF, TIFF and WebP only";
 /** File extensions the SoMark API accepts, lowercased. */
 export declare const SUPPORTED_DOCUMENT_EXTENSIONS: ReadonlySet<string>;
@@ -278,23 +278,23 @@ export declare function parseUsage(payload: Record<string, unknown>, baseURL: st
  */
 export declare function formatUsage(usage: SomarkUsage): string;
 /**
- * Why the free tier (OXR) does not take this document, or undefined when it
+ * Why the OXR Free API does not take this document, or undefined when it
  * does. A document over the limits is refused before upload, never truncated:
- * the tier would not parse all of it.
+ * that API would not parse all of it.
  * @param fileName - the document's file name.
  * @param bytes - the document bytes.
  * @returns the refusal, or undefined.
  */
 export declare function oxrRefusal(fileName: string, bytes: Uint8Array): SomarkError | undefined;
 /**
- * Why the free tier (OXR) does not take this kind of file, or undefined when it does. Checked before the
+ * Why the OXR Free API does not take this kind of file, or undefined when it does. Checked before the
  * file is read.
  * @param fileName - the document's file name.
  * @returns the refusal, or undefined.
  */
 export declare function oxrTypeRefusal(fileName: string): SomarkError | undefined;
 /**
- * The free tier's refusal of a file over 10 MB.
+ * The OXR Free API's refusal of a file over 10 MB.
  * @param size - what is known of the file's size, such as "this one is 12.50 MB".
  * @returns the refusal.
  */

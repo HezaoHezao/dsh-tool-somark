@@ -48,8 +48,8 @@ export interface Config {
     jsonCapChars?: number;
     /** Epoch seconds when the plugin page saved `apiKey`; compared with the time of a project sign-in. */
     apiKeySavedAt?: number;
-    /** Site the next project sign-in or sign-out should use. Set by the plugin page. */
-    loginSite?: '' | 'cn' | 'ai';
+    /** Site the next project sign-in or sign-out should use. Set by the plugin page. Earlier versions wrote `ai` for `global`. */
+    loginSite?: '' | ProjectSite | 'ai';
     /** Changes when the plugin page asks for a new project sign-in. */
     loginAttempt?: string;
     /** Changes when the plugin page asks to sign out of `loginSite`. */
@@ -127,7 +127,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     markdownCapChars: z<number, number, "defined">;
     jsonCapChars: z<number, number, "defined">;
     apiKeySavedAt: z<number, number, "volatile">;
-    loginSite: z<"" | "cn" | "ai", "" | "cn" | "ai", "volatile-defined">;
+    loginSite: z<"" | "cn" | "global" | "ai", "" | "cn" | "global" | "ai", "volatile-defined">;
     loginAttempt: z<string, string, "volatile-defined">;
     logoutAttempt: z<string, string, "volatile-defined">;
     cancelAttempt: z<string, string, "volatile-defined">;
@@ -154,7 +154,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             reason: z<string, string, "plain">;
             detail: z<string, string, "plain">;
         }>>, "plain">;
-        ai: z<Schemastery.ObjectS<NoInfer<{
+        global: z<Schemastery.ObjectS<NoInfer<{
             state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
             updated: z<number, number, "plain">;
             url: z<string, string, "plain">;
@@ -197,7 +197,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             reason: z<string, string, "plain">;
             detail: z<string, string, "plain">;
         }>>, "plain">;
-        ai: z<Schemastery.ObjectS<NoInfer<{
+        global: z<Schemastery.ObjectS<NoInfer<{
             state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
             updated: z<number, number, "plain">;
             url: z<string, string, "plain">;
@@ -261,7 +261,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     markdownCapChars: z<number, number, "defined">;
     jsonCapChars: z<number, number, "defined">;
     apiKeySavedAt: z<number, number, "volatile">;
-    loginSite: z<"" | "cn" | "ai", "" | "cn" | "ai", "volatile-defined">;
+    loginSite: z<"" | "cn" | "global" | "ai", "" | "cn" | "global" | "ai", "volatile-defined">;
     loginAttempt: z<string, string, "volatile-defined">;
     logoutAttempt: z<string, string, "volatile-defined">;
     cancelAttempt: z<string, string, "volatile-defined">;
@@ -288,7 +288,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             reason: z<string, string, "plain">;
             detail: z<string, string, "plain">;
         }>>, "plain">;
-        ai: z<Schemastery.ObjectS<NoInfer<{
+        global: z<Schemastery.ObjectS<NoInfer<{
             state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
             updated: z<number, number, "plain">;
             url: z<string, string, "plain">;
@@ -331,7 +331,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             reason: z<string, string, "plain">;
             detail: z<string, string, "plain">;
         }>>, "plain">;
-        ai: z<Schemastery.ObjectS<NoInfer<{
+        global: z<Schemastery.ObjectS<NoInfer<{
             state: z<"failed" | "pending" | "signed-in" | "signed-out", "failed" | "pending" | "signed-in" | "signed-out", "plain">;
             updated: z<number, number, "plain">;
             url: z<string, string, "plain">;
@@ -361,7 +361,7 @@ type RuntimeConfig = Omit<Config, 'service' | 'baseURL' | 'apiKey' | 'apiKeyBase
     apiKey: Volatile<string | undefined>;
     apiKeyBaseURL: Volatile<string | undefined>;
     apiKeySavedAt: Volatile<number | undefined>;
-    loginSite: Volatile<'' | 'cn' | 'ai'>;
+    loginSite: Volatile<'' | ProjectSite | 'ai'>;
     loginAttempt: Volatile<string>;
     logoutAttempt: Volatile<string>;
     cancelAttempt: Volatile<string>;

@@ -137,13 +137,13 @@ export interface SomarkOutputCaps {
 }
 /**
  * Where requests go, as in the SoMark CLI: `official` (somark.cn / somark.ai, a credential required),
- * `oxr` (the free tier: no credential, small files only) or `private` (a self-hosted deployment, its own
+ * `oxr` (the OXR Free API: no credential, small files only) or `private` (a private deployment, its own
  * key or none). The address decides the tier, whichever service named it.
  */
 export type SomarkTier = 'official' | 'oxr' | 'private';
 /**
  * Where one request goes and the single credential it carries: the API key (`api_key` form field) or an
- * access token (`Authorization: Bearer`), never both. The free tier gets neither.
+ * access token (`Authorization: Bearer`), never both. The OXR Free API gets neither.
  */
 export interface SomarkEndpoint {
     /** The tier the address belongs to. */
@@ -203,7 +203,7 @@ export type SomarkErrorCode = 'NO_API_KEY' | 'DOCUMENT_NOT_FOUND' | 'DOCUMENT_NO
  | 'CHECK_FAILED'
 /** A usage query was refused or failed. */
  | 'USAGE_FAILED'
-/** The free tier (OXR) has no usage query. */
+/** The OXR Free API has no usage query. */
  | 'USAGE_UNAVAILABLE'
 /** A tool argument is not valid, such as a date that is not a real YYYY-MM-DD date. */
  | 'INVALID_ARGUMENT'

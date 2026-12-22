@@ -27,7 +27,23 @@ const DEFAULT_TOKEN_TTL = 900
 const DEVICE_LABEL_MAX = 64
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
 
-export type ProjectSite = 'cn' | 'ai'
+/** The two SoMark sites, by region: cn is somark.cn (mainland China), global is somark.ai (outside mainland China). */
+export type ProjectSite = 'cn' | 'global'
+export const PROJECT_SITES = ['cn', 'global'] as const satisfies readonly ProjectSite[]
+
+/**
+ * How a site is written in the credential store. Earlier versions wrote `ai` for the global site. Keeping
+ * that lets their sign-ins go on working.
+ */
+function storedSite(site: ProjectSite): string {
+  return site === 'global' ? 'ai' : site
+}
+
+/** The site a stored or configured value names, `ai` included; undefined for anything else. */
+export function projectSiteOf(value: unknown): ProjectSite | undefined {
+  if (value === 'global' || value === 'ai') return 'global'
+  return value === 'cn' ? 'cn' : undefined
+}
 
 /** What one approved project sign-in stores. Tokens stay inside the grant. */
 export interface ProjectSession {
@@ -60,7 +76,7 @@ export interface GrantStore {
 }
 
 export function sessionKey(site: ProjectSite): CredentialKey {
-  return credentialKey(SESSION_SCOPE, site)
+  return credentialKey(SESSION_SCOPE, storedSite(site))
 }
 
 /**
@@ -179,7 +195,7 @@ export function checkedAuthOrigin(value: string): string {
 
 export function siteOrigin(site: ProjectSite, override?: string): string {
   if (override?.trim()) return checkedAuthOrigin(override)
-  return site === 'ai' ? 'https://somark.ai' : 'https://somark.cn'
+  return site === 'global' ? 'https://somark.ai' : 'https://somark.cn'
 }
 
 function trustedPage(uri: string, origin: string): boolean {
@@ -411,7 +427,7 @@ function parseSession(record: CredentialRecord | undefined): ProjectSession | un
   if (record?.kind !== 'grant') return undefined
   const payload = recordOf(record.payload)
   if (!payload) return undefined
-  const site = payload.site === 'ai' ? 'ai' : payload.site === 'cn' ? 'cn' : undefined
+  const site = projectSiteOf(payload.site)
   if (!site) return undefined
   const accessToken = text(payload.access_token)
   const refreshToken = text(payload.refresh_token)
@@ -452,7 +468,7 @@ function grantOf(session: ProjectSession): CredentialRecord {
     kind: 'grant',
     payload: {
       client_id: session.clientId,
-      site: session.site,
+      site: storedSite(session.site),
       auth_origin: session.authOrigin,
       session_id: session.sessionId,
       account_label: session.accountLabel,
@@ -475,7 +491,7 @@ function grantOf(session: ProjectSession): CredentialRecord {
  * the session records only: DSH lists every credential record as an authorization the user holds.
  */
 export async function deviceIdOf(store: GrantStore): Promise<string> {
-  for (const site of ['cn', 'ai'] as const) {
+  for (const site of PROJECT_SITES) {
     const id = parseSession(await store.readRecord(sessionKey(site)))?.deviceId
     if (id !== undefined && /^[A-Za-z0-9_-]{16,64}$/.test(id)) return id
   }

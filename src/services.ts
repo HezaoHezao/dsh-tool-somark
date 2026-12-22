@@ -14,7 +14,7 @@ export type SomarkService = typeof SERVICES[number]
 export const OFFICIAL_HOSTS: ReadonlySet<string> = new Set([
   'somark.cn', 'www.somark.cn', 'somark.ai', 'www.somark.ai', 'somark.tech', 'www.somark.tech',
 ])
-/** The free tier (OXR): no credential, at most 10 MB and 20 pages per file, eight file types. */
+/** The OXR Free API: no credential, at most 10 MB and 20 pages per file, eight file types. */
 export const OXR_BASE_URL = SERVICE_PRESETS['oxr-free']
 const OXR_HOST = 'free-oxr.somark.cn'
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '[::1]'])
@@ -33,8 +33,8 @@ export function serviceBaseURL(service?: SomarkService, baseURL?: string): strin
 
 /**
  * The tier of an address. The address decides, whichever service named it, as in the SoMark CLI: an
- * official address entered as a private deployment is still the official API, and the free tier's address
- * is the free tier.
+ * official address entered as a private deployment is still the official API, and the OXR Free API's
+ * address is the OXR Free API.
  * @param baseURL - an address returned by {@link serviceBaseURL}.
  * @returns the tier requests to that address belong to.
  */
@@ -60,7 +60,7 @@ export function officialAddressProblem(baseURL: string): string | undefined {
  * Testing only: the address of a SoMark test deployment that takes the place of the official API, or
  * undefined. It comes from the environment DSH was launched with, and only when SOMARK_API_BASE_URL and
  * SOMARK_AUTH_ORIGIN are both set to the same origin, as in the SoMark CLI and MCP configurations of a test
- * environment. An official or free-tier address there changes nothing: the service chosen in DSH wins.
+ * environment. An official or OXR Free API address there changes nothing: the service chosen in DSH wins.
  * @param apiBaseURL - SOMARK_API_BASE_URL.
  * @param authOrigin - SOMARK_AUTH_ORIGIN.
  * @returns the test deployment's API base, without a trailing slash.

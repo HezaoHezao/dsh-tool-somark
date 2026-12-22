@@ -610,7 +610,7 @@ describe('oxrRefusal', () => {
     expect(oxrRefusal('doc.pdf', plainPdf(20))).toBeUndefined()
   })
 
-  it('refuses a type the free tier does not take', () => {
+  it('refuses a type the OXR Free API does not take', () => {
     expect(oxrRefusal('doc.docx', new Uint8Array(10))).toMatchObject({ code: 'UNSUPPORTED_EXTENSION' })
     expect(oxrRefusal('notes', new Uint8Array(10))?.message).toContain('files without an extension')
   })
