@@ -13,7 +13,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { FileSystem, FsError, FsTargetKey, FsVersion } from '@deepseek-ai/dsh-fs'
-import type { FsInfo, FsTarget } from '@deepseek-ai/dsh-fs'
+import type { FsInfo, FsTarget, FsWriteIntent, FsWriteOutcome } from '@deepseek-ai/dsh-fs'
 import * as ToolSomark from '../src/index.ts'
 import {
   DEFAULT_ELEMENT_FORMATS,
@@ -27,6 +27,7 @@ import { sessionKey } from '../src/project-login.ts'
 import type { CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import openBrowser from 'open'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { tmpdir } from 'node:os'
 
 // A sign-in must never open a browser by itself in these tests.
 vi.mock('open', () => ({ default: vi.fn(async () => undefined) }))
@@ -61,6 +62,8 @@ class FakeFs extends FileSystem {
   files = new Map<string, string>()
   dirs = new Set<string>()
   readError?: Error
+  /** Folders that refuse a write. */
+  readOnly: string[] = []
 
   override async resolve(path: string): Promise<FsTarget> {
     return { targetKey: FsTargetKey(path), displayPath: path }
@@ -91,7 +94,13 @@ class FakeFs extends FileSystem {
     return bytes
   }
   override async listDir(): Promise<never> { throw new Error('unused') }
-  override async writeText(): Promise<never> { throw new Error('unused') }
+  override async writeText(target: FsTarget, content: string, expected?: FsWriteIntent): Promise<FsWriteOutcome> {
+    const path = String(target.targetKey)
+    if (this.readOnly.some(folder => path.startsWith(folder))) throw new FsError(`denied: ${path}`, 'FS_PERMISSION_DENIED' as never)
+    if (expected?.kind === 'createIfAbsent' && this.files.has(path)) throw new FsError(`exists: ${path}`, 'FS_NOT_OBSERVED')
+    this.files.set(path, content)
+    return { operation: 'create', version: FsVersion('v1') } as FsWriteOutcome
+  }
   override async editText(): Promise<never> { throw new Error('unused') }
 }
 
@@ -149,7 +158,7 @@ describe('somark_parse registration', () => {
     const schema = ctx.tools.getAll().find(s => s.name === 'somark_parse')
     expect(schema).toBeDefined()
     const parameters = schema!.parameters as { properties: Record<string, unknown>; required?: string[] }
-    expect(Object.keys(parameters.properties)).toEqual(['path', 'outputFormats'])
+    expect(Object.keys(parameters.properties)).toEqual(['path', 'outputFormats', 'enablePageRotate', 'enableWordTracing'])
     expect(parameters.required).toContain('path')
     await fiber.dispose()
   })
@@ -289,7 +298,9 @@ describe('somark_parse execution', () => {
     expect(form.get('api_key')).toBe('k')
     expect((form.get('file') as File).name).toBe('doc.pdf')
     expect(form.get('element_formats')).toBe(JSON.stringify(DEFAULT_ELEMENT_FORMATS))
-    expect(form.get('feature_config')).toBe(JSON.stringify(DEFAULT_FEATURE_CONFIG))
+    // A private deployment only gets the rotation switch when it is on.
+    const { enable_page_rotate: _off, ...sent } = DEFAULT_FEATURE_CONFIG
+    expect(JSON.parse(String(form.get('feature_config')))).toEqual(sent)
     await fiber.dispose()
   })
 
@@ -458,6 +469,94 @@ describe('somark_parse execution', () => {
     expect(text).toContain('long ')
     expect(text).toContain('[Markdown truncated at the configured output cap; the parse itself is complete.]')
     expect(text).toContain('[JSON omitted: larger than the configured output cap.]')
+    await fiber.dispose()
+  })
+})
+
+describe('page rotation and word tracing', () => {
+  const TRACED = { pages: [{ page_num: 1, blocks: [{ content: 'hi', chars: [[0, 1, 1, 2, 3, 4]] }, { content: '' }] }] }
+
+  /** Answer one parse with this JSON output, and record the submitted form. */
+  function answer(json: unknown): { form: () => FormData } {
+    let form: FormData | undefined
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
+      if (input.endsWith('/parse/async')) {
+        form = init.body as FormData
+        return jsonResponse({ data: { task_id: 't-1' } })
+      }
+      return jsonResponse({ data: { status: 'SUCCESS', result: { outputs: { markdown: 'md', json } } } })
+    }))
+    return { form: () => form! }
+  }
+  const textOf = (out: { content: { type: string; text?: string }[] }) => out.content.map(b => b.text ?? '').join('')
+  const OFFICIAL = { service: 'somark-cn', apiKey: 'k', apiKeyBaseURL: 'https://somark.cn/api/v1', pollIntervalMs: 1 } as const
+  const PRIVATE = { service: 'private', baseURL: 'http://localhost:8080/api/v1', pollIntervalMs: 1 } as const
+
+  it.each([
+    ['official, both omitted', OFFICIAL, {}, { enable_page_rotate: false }],
+    ['official, both on', OFFICIAL, { enablePageRotate: true, enableWordTracing: true }, { enable_page_rotate: true, enable_word_tracing: true }],
+    ['private, both omitted', PRIVATE, {}, {}],
+    ['private, rotation on', PRIVATE, { enablePageRotate: true }, { enable_page_rotate: true }],
+    ['rotation on by config', { ...OFFICIAL, featureConfig: { enable_page_rotate: true } }, {}, { enable_page_rotate: true }],
+    ['rotation on by config, off by the call', { ...OFFICIAL, featureConfig: { enable_page_rotate: true } }, { enablePageRotate: false }, { enable_page_rotate: false }],
+  ])('sends the switches: %s', async (_label, config, args, expected) => {
+    const sent = answer({ pages: [] })
+    const { fiber, fs, call } = await mount(config as ToolSomark.Config)
+    fs.files.set('/tmp/doc.pdf', PDF)
+    expect((await call('somark_parse', { path: '/tmp/doc.pdf', ...args })).isError).toBe(false)
+    const { enable_page_rotate, enable_word_tracing } = JSON.parse(String(sent.form().get('feature_config')))
+    expect(JSON.parse(JSON.stringify({ enable_page_rotate, enable_word_tracing }))).toEqual(expected)
+    await fiber.dispose()
+  })
+
+  it('saves a traced JSON beside the document and never replaces a file', async () => {
+    const sent = answer(TRACED)
+    const { fiber, fs, call } = await mount(OFFICIAL)
+    fs.files.set('/docs/doc.pdf', PDF)
+    fs.files.set('/docs/doc.pdf.somark.json', 'mine')
+    const out = await call('somark_parse', { path: '/docs/doc.pdf', outputFormats: ['markdown'], enableWordTracing: true })
+    expect(out.isError).toBe(false)
+    expect(sent.form().getAll('output_formats')).toEqual(['markdown', 'json'])
+    expect(fs.files.get('/docs/doc.pdf.somark.json')).toBe('mine')
+    expect(JSON.parse(fs.files.get('/docs/doc.pdf.somark-2.json')!)).toEqual(TRACED)
+    expect(textOf(out)).toContain('saved to /docs/doc.pdf.somark-2.json]')
+    expect(textOf(out)).toContain('md')
+    await fiber.dispose()
+  })
+
+  it('falls back to the temporary folder, and keeps the parse when nothing can be written', async () => {
+    answer(TRACED)
+    const { fiber, fs, call } = await mount(OFFICIAL)
+    fs.files.set('/docs/doc.pdf', PDF)
+    fs.readOnly = ['/docs']
+    const saved = await call('somark_parse', { path: '/docs/doc.pdf', enableWordTracing: true })
+    const file = [...fs.files.keys()].find(path => path.endsWith('doc.pdf.somark.json'))!
+    expect(file.startsWith(tmpdir())).toBe(true)
+    expect(textOf(saved)).toContain(file)
+
+    fs.readOnly = ['/docs', tmpdir()]
+    const unsaved = await call('somark_parse', { path: '/docs/doc.pdf', enableWordTracing: true })
+    expect(unsaved.isError).toBe(false)
+    expect(textOf(unsaved)).toContain('md')
+    expect(textOf(unsaved)).toContain('could not be saved: denied')
+    await fiber.dispose()
+  })
+
+  it('says when the result has no character coordinates, and writes no file', async () => {
+    answer({ pages: [{ blocks: [{ content: 'hi' }] }] })
+    const { fiber, fs, call } = await mount(OFFICIAL)
+    fs.files.set('/docs/doc.pdf', PDF)
+    const out = await call('somark_parse', { path: '/docs/doc.pdf', enableWordTracing: true })
+    expect(textOf(out)).toContain('no character coordinates')
+    expect([...fs.files.keys()]).toEqual(['/docs/doc.pdf'])
+    await fiber.dispose()
+  })
+
+  it('says that the free tier ignores the switches', async () => {
+    answer({ pages: [] })
+    const { fiber, fs, call } = await mount({ service: 'oxr-free', pollIntervalMs: 1 })
+    fs.files.set('/tmp/doc.pdf', PDF)
+    expect(textOf(await call('somark_parse', { path: '/tmp/doc.pdf', enablePageRotate: true }))).toContain('ignores page rotation')
     await fiber.dispose()
   })
 })

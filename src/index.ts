@@ -9,7 +9,8 @@
  * @module @deepseek-ai/dsh-tool-somark
  */
 
-import { basename } from 'node:path'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -29,6 +30,7 @@ import {
   fetchUsage,
   formatParseResult,
   formatUsage,
+  hasCharacterBoxes,
   isSupportedDocumentExtension,
   normalizeElementFormats,
   normalizeFeatureConfig,
@@ -38,6 +40,7 @@ import {
   oxrSizeRefusal,
   oxrTypeRefusal,
   pollParseTask,
+  requestFeatureConfig,
   SomarkError,
   submitParseTask,
   usageFilters,
@@ -141,6 +144,7 @@ export type {
   SomarkOutputCaps,
   SomarkOutputFormat,
   SomarkParseOutput,
+  SomarkRequestFeatureConfig,
   SomarkTableFormat,
   SomarkTaskOutputs,
   SomarkTier,
@@ -155,6 +159,9 @@ export const name = 'tool-somark'
 
 /** Services required by the SoMark tools. */
 export const inject = ['tools', 'fs']
+
+/** Names tried for the JSON file of one document in one folder, so that no earlier file is replaced. */
+const MAX_JSON_COPIES = 50
 
 /** Plugin config: credential, endpoint, polling, upload cap, and output caps. */
 export interface Config {
@@ -255,6 +262,7 @@ export const Config = z.object({
     enable_table_image: z.boolean(),
     enable_image_understanding: z.boolean(),
     keep_header_footer: z.boolean(),
+    enable_page_rotate: z.boolean(),
   }),
   pollIntervalMs: z.number().default(DEFAULT_POLL_INTERVAL_MS),
   maxPollAttempts: z.number().default(DEFAULT_MAX_POLL_ATTEMPTS),
@@ -916,6 +924,37 @@ function watchProjectLogin(ctx: Context, config: ResolvedConfig, monitor: SignIn
 }
 
 /**
+ * Save the JSON of a traced parse, which is far too large for a tool result:
+ * beside the document, or in the temporary folder when that is not writable.
+ * An existing file is never replaced.
+ * @param ctx - the plugin context, for the mounted filesystem.
+ * @param documentPath - the parsed document.
+ * @param json - the JSON output with the character boxes.
+ * @param signal - cancels the write.
+ * @returns where the file is, or why it could not be saved.
+ */
+async function saveTracedJSON(ctx: Context, documentPath: string, json: unknown, signal: AbortSignal | undefined): Promise<{ path: string } | { failure: string }> {
+  const content = JSON.stringify(json)
+  let failure = ''
+  for (const base of [documentPath, join(tmpdir(), basename(documentPath))]) {
+    for (let copy = 1; copy <= MAX_JSON_COPIES; copy++) {
+      const path = `${base}.somark${copy === 1 ? '' : `-${copy}`}.json`
+      try {
+        const target = await ctx.fs.resolve(path, { signal })
+        await ctx.fs.writeText(target, content, { kind: 'createIfAbsent' }, signal)
+        return { path }
+      } catch (error) {
+        if (signal?.aborted) throw error
+        failure = error instanceof Error ? error.message : String(error)
+        // The name is taken: try the next one. Anything else: this folder cannot be written.
+        if (!(error instanceof FsError && error.code === 'FS_NOT_OBSERVED')) break
+      }
+    }
+  }
+  return { failure }
+}
+
+/**
  * Register the `somark_parse` and `somark_usage` tools. Load-time validation
  * normalizes the deployment element/feature overrides and output formats so a
  * config typo fails the plugin load, never a later parse.
@@ -957,6 +996,14 @@ export function apply(ctx: Context, config: RuntimeConfig): void {
         items: { type: 'string', enum: ['markdown', 'json'] as const },
         description: 'Formats to request from the parser. Defaults to markdown and json.',
       },
+      enablePageRotate: {
+        type: 'boolean',
+        description: 'Turn sideways or upside-down pages upright before parsing. Set it only when the user asks for it or says that pages are sideways or upside down. Coordinates still refer to the original page.',
+      },
+      enableWordTracing: {
+        type: 'boolean',
+        description: 'Get the coordinates of every character. Set it only when the user asks for character or word positions. The JSON is then saved as a file beside the document and the result gives its path. Each text block has `chars`: [start, end, x1, y1, x2, y2], where start and end are a UTF-16 half-open range in the block\'s `content` and the box is in `page_size` pixels.',
+      },
     },
     output: {
       schema: {
@@ -969,6 +1016,8 @@ export function apply(ctx: Context, config: RuntimeConfig): void {
           tokenCount: { type: 'integer', required: true },
           json: { type: 'json' },
           jsonOmitted: { type: 'boolean' },
+          jsonFile: { type: 'string' },
+          notes: { type: 'array', items: { type: 'string' } },
         },
       },
       render: (_args, value) => [{ type: 'text', text: formatParseResult(value) }],
@@ -1023,9 +1072,13 @@ export function apply(ctx: Context, config: RuntimeConfig): void {
         const refusal = oxrRefusal(fileName, bytes)
         if (refusal) throw refusal
       }
-      const formats = args.outputFormats !== undefined
+      const wordTracing = args.enableWordTracing === true
+      const requested = args.outputFormats !== undefined
         ? normalizeOutputFormats(args.outputFormats)
         : outputFormats
+      // The character boxes only exist in the JSON output.
+      const formats = wordTracing && !requested.includes('json') ? [...requested, 'json' as const] : requested
+      const switches = requestFeatureConfig(featureConfig, endpoint.tier, { pageRotate: args.enablePageRotate, wordTracing })
       const taskId = await submitParseTask({
         baseURL: endpoint.baseURL,
         ...credentialOf(connection),
@@ -1033,7 +1086,7 @@ export function apply(ctx: Context, config: RuntimeConfig): void {
         fileName,
         outputFormats: formats,
         elementFormats,
-        featureConfig,
+        featureConfig: switches,
         signal: exec.signal,
       })
       const outputs = await pollParseTask({
@@ -1045,10 +1098,25 @@ export function apply(ctx: Context, config: RuntimeConfig): void {
         signal: exec.signal,
       })
       const taskOutputs = extractParseOutputs(outputs)
-      return capParseOutputs(taskOutputs, {
-        markdownCapChars: resolved.markdownCapChars,
-        jsonCapChars: resolved.jsonCapChars,
-      }) satisfies SomarkToolResult
+      const caps = { markdownCapChars: resolved.markdownCapChars, jsonCapChars: resolved.jsonCapChars }
+      const notes: string[] = []
+      let jsonFile: string | undefined
+      if (free && (switches.enable_page_rotate || wordTracing)) {
+        notes.push('The free tier (OXR Free API) ignores page rotation and word tracing. They need the SoMark API: the user chooses it on the SoMark plugin page.')
+      } else if (wordTracing && !hasCharacterBoxes(taskOutputs.json)) {
+        notes.push('Word tracing was requested but the result has no character coordinates. This SoMark service or file may not support it.')
+      } else if (wordTracing) {
+        const saved = await saveTracedJSON(ctx, args.path, taskOutputs.json, exec.signal)
+        if ('path' in saved) jsonFile = saved.path
+        else notes.push(`The JSON with character coordinates could not be saved: ${saved.failure}`)
+      }
+      // The file takes the place of the JSON in the result.
+      const { json, ...withoutJSON } = taskOutputs
+      return {
+        ...capParseOutputs(jsonFile === undefined ? taskOutputs : withoutJSON, caps),
+        ...jsonFile === undefined ? {} : { jsonFile },
+        ...notes.length > 0 ? { notes } : {},
+      } satisfies SomarkToolResult
     },
   }))
 

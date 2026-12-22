@@ -46,7 +46,7 @@ The public presets fill `baseURL` automatically. Existing profiles with only `ba
 | `baseURL` | resolved from `service` | API base for private or existing URL-based configurations. `/parse/async` and `/parse/async_check` append. |
 | `outputFormats` | `['markdown', 'json']` | Formats requested when a call omits `outputFormats`. |
 | `elementFormats` | `{ image: 'url', formula: 'latex', table: 'html', cs: 'image' }` | Partial per-element rendering-format overrides. |
-| `featureConfig` | cross-page off, inline image / table image / image understanding on, header-footer off | Partial feature-switch overrides. |
+| `featureConfig` | cross-page off, inline image / table image / image understanding on, header-footer off, page rotation off | Partial feature-switch overrides. `enable_page_rotate` sets the default of `enablePageRotate`. |
 | `pollIntervalMs` | `2000` | Delay between status polls. |
 | `maxPollAttempts` | `1000` | Maximum polls (≈ 33 minutes at the default interval). |
 | `maxFileBytes` | `209715200` | Upload cap; SoMark documents a 200 MB limit. |
@@ -66,6 +66,13 @@ Invalid element/feature/output-format values fail the plugin load with a `CONFIG
 ## The tool
 
 `somark_parse` takes a required `path` (absolute path to the document) and an optional `outputFormats` array. It returns the parsed Markdown (capped by `markdownCapChars`, flagged `truncated`), the page/token counts, and the structured JSON when requested and within `jsonCapChars` (otherwise flagged `jsonOmitted`).
+
+Two optional switches, both off by default, which the model sets when the user asks:
+
+- `enablePageRotate` turns sideways or upside-down pages upright before parsing. Coordinates still refer to the original page.
+- `enableWordTracing` gets the coordinates of every character (`chars`). The JSON is then several times larger, so it is saved as `<document>.somark.json` beside the document, or in the temporary folder when that is not writable, and the result gives its path as `jsonFile`. An existing file is never replaced.
+
+`notes` says when a switch had no effect: the free tier ignores both, and a private deployment must support them itself.
 
 Failures carry machine-routable codes on the tool result: `NO_API_KEY`, `DOCUMENT_NOT_FOUND`, `DOCUMENT_NOT_A_FILE`, `UNSUPPORTED_EXTENSION`, `FILE_TOO_LARGE`, `CONFIG_INVALID`, `SUBMIT_FAILED`, `TASK_FAILED`, `POLL_TIMEOUT`, `ABORTED`, `REQUEST_FAILED`, `INVALID_RESPONSE`.
 

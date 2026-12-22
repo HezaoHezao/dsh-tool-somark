@@ -15,7 +15,7 @@
  * @module @deepseek-ai/dsh-tool-somark/client
  */
 import { HarnessError } from '@deepseek-ai/dsh-llm';
-import type { SomarkElementFormatKey, SomarkElementFormatOverrides, SomarkElementFormats, SomarkErrorCode, SomarkFeatureConfig, SomarkFeatureConfigOverrides, SomarkOutputCaps, SomarkOutputFormat, SomarkParseOutput, SomarkTaskOutputs, SomarkToolResult, SomarkUsage, SomarkUsageFilters } from './types.ts';
+import type { SomarkElementFormatKey, SomarkElementFormatOverrides, SomarkElementFormats, SomarkErrorCode, SomarkFeatureConfig, SomarkFeatureConfigOverrides, SomarkOutputCaps, SomarkOutputFormat, SomarkParseOutput, SomarkRequestFeatureConfig, SomarkTaskOutputs, SomarkTier, SomarkToolResult, SomarkUsage, SomarkUsageFilters } from './types.ts';
 /** Public SoMark API base; the parse endpoints append their paths. */
 export declare const SOMARK_DEFAULT_BASE_URL: "https://somark.cn/api/v1";
 /** Multipart task-submission endpoint. */
@@ -97,6 +97,27 @@ export declare function normalizeElementFormats(partial?: SomarkElementFormatOve
  */
 export declare function normalizeFeatureConfig(partial?: SomarkFeatureConfigOverrides): SomarkFeatureConfig;
 /**
+ * The switches to send with one request. Page rotation is sent even when off,
+ * as the server may rotate by default. A private deployment may be too old to
+ * know either switch, so it only gets one that is on.
+ * @param config - the deployment's switches.
+ * @param tier - where the request goes.
+ * @param call - what the call asked for; `pageRotate` omitted keeps the deployment's choice.
+ * @returns the `feature_config` of the request.
+ */
+export declare function requestFeatureConfig(config: SomarkFeatureConfig, tier: SomarkTier, call?: {
+    pageRotate?: boolean;
+    wordTracing?: boolean;
+}): SomarkRequestFeatureConfig;
+/**
+ * Whether a JSON output has the box of any character. Word tracing leaves
+ * `chars` out of every block it could not trace, and of all of them when the
+ * service does not support it.
+ * @param json - the `json` output of a task.
+ * @returns true when some block has `chars`.
+ */
+export declare function hasCharacterBoxes(json: unknown): boolean;
+/**
  * Validate a requested output-format list (at least one, all supported).
  * @param values - the formats to request.
  * @returns the same formats in order.
@@ -120,8 +141,8 @@ export interface SubmitParseTaskOptions {
     outputFormats: readonly SomarkOutputFormat[];
     /** Complete per-element rendering formats. */
     elementFormats: SomarkElementFormats;
-    /** Complete feature switches. */
-    featureConfig: SomarkFeatureConfig;
+    /** The feature switches of this request, see {@link requestFeatureConfig}. */
+    featureConfig: SomarkRequestFeatureConfig;
     /** Cancels the submission request. */
     signal?: AbortSignal;
     /** The Idempotency-Key of this submission; generated when omitted. Every resend reuses it. */

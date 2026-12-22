@@ -15,7 +15,7 @@ import { type SomarkService } from './services.ts';
 import type { SomarkElementFormatOverrides, SomarkFeatureConfigOverrides, SomarkOutputFormat } from './types.ts';
 export { DEFAULT_ELEMENT_FORMATS, DEFAULT_FEATURE_CONFIG, DEFAULT_JSON_CAP_CHARS, DEFAULT_MARKDOWN_CAP_CHARS, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_POLL_ATTEMPTS, DEFAULT_MAX_RETRIES, DEFAULT_OUTPUT_FORMATS, DEFAULT_POLL_INTERVAL_MS, DEFAULT_RETRY_BASE_MS, OXR_DOCUMENT_EXTENSIONS, OXR_LIMITS, OXR_MAX_BYTES, OXR_MAX_PAGES, POLL_MAX_TRANSIENT_FAILURES, SOMARK_CHECK_PATH, SOMARK_DEFAULT_BASE_URL, SOMARK_PARSE_PATH, SOMARK_USAGE_PATH, SUPPORTED_DOCUMENT_EXTENSIONS, SUPPORTED_ELEMENT_FORMAT_VALUES, SomarkError, capParseOutputs, documentExtension, extractParseOutputs, fetchUsage, formatParseResult, formatUsage, isSupportedDocumentExtension, normalizeElementFormats, normalizeFeatureConfig, normalizeOutputFormats, oxrRefusal, oxrSizeRefusal, oxrTypeRefusal, parseUsage, pdfPageCount, pollParseTask, submitParseTask, taskStatus, usageFilters, } from './client.ts';
 export type { FetchUsageOptions, PollParseTaskOptions, SubmitParseTaskOptions, } from './client.ts';
-export type { SomarkCsFormat, SomarkElementFormatKey, SomarkElementFormatOverrides, SomarkElementFormats, SomarkEndpoint, SomarkFeatureConfig, SomarkFeatureConfigOverrides, SomarkFormulaFormat, SomarkImageFormat, SomarkOutputCaps, SomarkOutputFormat, SomarkParseOutput, SomarkTableFormat, SomarkTaskOutputs, SomarkTier, SomarkToolResult, SomarkUsage, SomarkUsageBlock, SomarkUsageFilters, } from './types.ts';
+export type { SomarkCsFormat, SomarkElementFormatKey, SomarkElementFormatOverrides, SomarkElementFormats, SomarkEndpoint, SomarkFeatureConfig, SomarkFeatureConfigOverrides, SomarkFormulaFormat, SomarkImageFormat, SomarkOutputCaps, SomarkOutputFormat, SomarkParseOutput, SomarkRequestFeatureConfig, SomarkTableFormat, SomarkTaskOutputs, SomarkTier, SomarkToolResult, SomarkUsage, SomarkUsageBlock, SomarkUsageFilters, } from './types.ts';
 /** Cordis plugin name used by loader diagnostics. */
 export declare const name = "tool-somark";
 /** Services required by the SoMark tools. */
@@ -110,6 +110,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
         enable_table_image: z<boolean, boolean, "plain">;
         enable_image_understanding: z<boolean, boolean, "plain">;
         keep_header_footer: z<boolean, boolean, "plain">;
+        enable_page_rotate: z<boolean, boolean, "plain">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enable_text_cross_page: z<boolean, boolean, "plain">;
         enable_table_cross_page: z<boolean, boolean, "plain">;
@@ -118,6 +119,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
         enable_table_image: z<boolean, boolean, "plain">;
         enable_image_understanding: z<boolean, boolean, "plain">;
         keep_header_footer: z<boolean, boolean, "plain">;
+        enable_page_rotate: z<boolean, boolean, "plain">;
     }>>, "plain">;
     pollIntervalMs: z<number, number, "defined">;
     maxPollAttempts: z<number, number, "defined">;
@@ -242,6 +244,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
         enable_table_image: z<boolean, boolean, "plain">;
         enable_image_understanding: z<boolean, boolean, "plain">;
         keep_header_footer: z<boolean, boolean, "plain">;
+        enable_page_rotate: z<boolean, boolean, "plain">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enable_text_cross_page: z<boolean, boolean, "plain">;
         enable_table_cross_page: z<boolean, boolean, "plain">;
@@ -250,6 +253,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
         enable_table_image: z<boolean, boolean, "plain">;
         enable_image_understanding: z<boolean, boolean, "plain">;
         keep_header_footer: z<boolean, boolean, "plain">;
+        enable_page_rotate: z<boolean, boolean, "plain">;
     }>>, "plain">;
     pollIntervalMs: z<number, number, "defined">;
     maxPollAttempts: z<number, number, "defined">;

@@ -28,7 +28,9 @@ import type {
   SomarkOutputCaps,
   SomarkOutputFormat,
   SomarkParseOutput,
+  SomarkRequestFeatureConfig,
   SomarkTaskOutputs,
+  SomarkTier,
   SomarkToolResult,
   SomarkUsage,
   SomarkUsageBlock,
@@ -61,6 +63,7 @@ export const DEFAULT_FEATURE_CONFIG: SomarkFeatureConfig = {
   enable_table_image: true,
   enable_image_understanding: true,
   keep_header_footer: false,
+  enable_page_rotate: false,
 }
 /** Allowed rendering values per element-format key. */
 export const SUPPORTED_ELEMENT_FORMAT_VALUES: Record<SomarkElementFormatKey, readonly string[]> = {
@@ -213,6 +216,44 @@ export function normalizeFeatureConfig(partial?: SomarkFeatureConfigOverrides): 
 }
 
 /**
+ * The switches to send with one request. Page rotation is sent even when off,
+ * as the server may rotate by default. A private deployment may be too old to
+ * know either switch, so it only gets one that is on.
+ * @param config - the deployment's switches.
+ * @param tier - where the request goes.
+ * @param call - what the call asked for; `pageRotate` omitted keeps the deployment's choice.
+ * @returns the `feature_config` of the request.
+ */
+export function requestFeatureConfig(
+  config: SomarkFeatureConfig,
+  tier: SomarkTier,
+  call: { pageRotate?: boolean; wordTracing?: boolean } = {},
+): SomarkRequestFeatureConfig {
+  const { enable_page_rotate: rotateByDefault, ...rest } = config
+  const rotate = call.pageRotate ?? rotateByDefault
+  return {
+    ...rest,
+    ...rotate || tier !== 'private' ? { enable_page_rotate: rotate } : {},
+    ...call.wordTracing ? { enable_word_tracing: true } : {},
+  }
+}
+
+/**
+ * Whether a JSON output has the box of any character. Word tracing leaves
+ * `chars` out of every block it could not trace, and of all of them when the
+ * service does not support it.
+ * @param json - the `json` output of a task.
+ * @returns true when some block has `chars`.
+ */
+export function hasCharacterBoxes(json: unknown): boolean {
+  const pages = recordOf(json)?.pages
+  return Array.isArray(pages) && pages.some((page) => {
+    const blocks = recordOf(page)?.blocks
+    return Array.isArray(blocks) && blocks.some(block => recordOf(block)?.chars !== undefined)
+  })
+}
+
+/**
  * Validate a requested output-format list (at least one, all supported).
  * @param values - the formats to request.
  * @returns the same formats in order.
@@ -249,8 +290,8 @@ export interface SubmitParseTaskOptions {
   outputFormats: readonly SomarkOutputFormat[]
   /** Complete per-element rendering formats. */
   elementFormats: SomarkElementFormats
-  /** Complete feature switches. */
-  featureConfig: SomarkFeatureConfig
+  /** The feature switches of this request, see {@link requestFeatureConfig}. */
+  featureConfig: SomarkRequestFeatureConfig
   /** Cancels the submission request. */
   signal?: AbortSignal
   /** The Idempotency-Key of this submission; generated when omitted. Every resend reuses it. */
@@ -449,6 +490,8 @@ export function formatParseResult(value: SomarkToolResult): string {
   ]
   if (value.truncated) lines.push('', '[Markdown truncated at the configured output cap; the parse itself is complete.]')
   if (value.jsonOmitted) lines.push('', '[JSON omitted: larger than the configured output cap.]')
+  if (value.jsonFile) lines.push('', `[JSON with character coordinates saved to ${value.jsonFile}]`)
+  for (const note of value.notes ?? []) lines.push('', `[${note}]`)
   return lines.join('\n')
 }
 

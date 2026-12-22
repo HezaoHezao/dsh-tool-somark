@@ -45,7 +45,16 @@ export interface SomarkFeatureConfig {
     enable_image_understanding: boolean;
     /** Preserve header and footer content. */
     keep_header_footer: boolean;
+    /** Turn sideways or upside-down pages upright before parsing. */
+    enable_page_rotate: boolean;
 }
+/** The switches one request carries, after the tier and the call have had their say. */
+export type SomarkRequestFeatureConfig = Omit<SomarkFeatureConfig, 'enable_page_rotate'> & {
+    /** Absent for a private deployment unless on: an old one may not know the switch. */
+    enable_page_rotate?: boolean;
+    /** Return the box of every character (`chars`) in the JSON output. Sent only when on. */
+    enable_word_tracing?: true;
+};
 /**
  * Config-facing element-format overrides: each key accepts its allowed value,
  * or `null` to unset it (schemastery's object-field vocabulary) and fall back
@@ -77,6 +86,8 @@ export type SomarkFeatureConfigOverrides = Partial<{
     enable_image_understanding: boolean | null;
     /** Override for `keep_header_footer`; `null` keeps the default. */
     keep_header_footer: boolean | null;
+    /** Override for `enable_page_rotate`; `null` keeps the default. A call can still choose. */
+    enable_page_rotate: boolean | null;
 }>;
 /** The `outputs` object a successful SoMark task returns. */
 export interface SomarkParseOutput {
@@ -112,6 +123,10 @@ export interface SomarkToolResult {
     json?: JsonValue;
     /** True when JSON was requested but omitted because it exceeded the cap. */
     jsonOmitted?: boolean;
+    /** The file that holds the JSON with the character boxes, when word tracing was on. Takes the place of `json`. */
+    jsonFile?: string;
+    /** What the caller asked for and did not get, in sentences for the model. */
+    notes?: string[];
 }
 /** Output caps applied to one canonical tool result. */
 export interface SomarkOutputCaps {
